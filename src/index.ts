@@ -9,10 +9,34 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const store = new ArenaStore();
   const audio = new CyberAudioEngine();
-  const hud = new ArenaHUD(root, store);
 
-  const arenaScene = new CyberArenaScene(hud.getStageMount(), {
+  let arenaScene!: CyberArenaScene;
+
+  const hud = new ArenaHUD(root, store, {
+    onVersusCupAction: (result, cupIndex) => {
+      if (result === 'hit') {
+        arenaScene.triggerVersusScoreFX(cupIndex, 'hit');
+      } else {
+        arenaScene.triggerVersusMissFX(cupIndex);
+      }
+    },
+    onVersusPointAwarded: (player, cupIndex) => {
+      arenaScene.triggerVersusScoreFX(cupIndex, player);
+    },
+  });
+
+  arenaScene = new CyberArenaScene(hud.getStageMount(), {
     onCupClicked: (cupIndex) => {
+      const state = store.getState();
+      if (state.mode === 'versus') {
+        const result = store.handleVersusCupHit(cupIndex);
+        if (result === 'hit') {
+          arenaScene.triggerVersusScoreFX(cupIndex, 'hit');
+        } else if (result === 'miss') {
+          arenaScene.triggerVersusMissFX(cupIndex);
+        }
+        return;
+      }
       store.toggleCup(cupIndex);
     },
     onWebGLContextChanged: (lost) => {
@@ -22,7 +46,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const unsubState = store.subscribe((state) => {
     audio.setEnabled(state.soundEnabled);
-    arenaScene.setInteractionLocked(state.timerStatus === 'finished');
+    const locked =
+      state.mode === 'solo'
+        ? state.timerStatus === 'finished'
+        : state.versus.phase !== 'active';
+    arenaScene.setInteractionLocked(locked);
+    arenaScene.syncVersusState(
+      state.mode,
+      state.versus.phase,
+      state.versus.targetCupIndex,
+      state.versus.roundMisses,
+      state.versus.lastRoundResult?.winner ?? null,
+      state.draftCupStates,
+    );
     hud.render(state);
   });
 
@@ -44,6 +80,11 @@ document.addEventListener('DOMContentLoaded', () => {
     else if (cue === 'tickWarning') audio.playTickWarning();
     else if (cue === 'finish') audio.playFinishBuzzer();
     else if (cue === 'rankUp') audio.playRankUp();
+    else if (cue === 'targetReveal') audio.playTargetReveal();
+    else if (cue === 'versusPoint1') audio.playVersusPoint(1);
+    else if (cue === 'versusPoint2') audio.playVersusPoint(2);
+    else if (cue === 'versusMiss') audio.playMissBuzz();
+    else if (cue === 'matchVictory') audio.playMatchVictory();
   });
 
   // Initial sync of 3D stage

@@ -1,14 +1,22 @@
 import {
+  AppMode,
   ArenaState,
+  AudioCue,
   CupChangeEvent,
   DEFAULT_TIMER_DURATION_SEC,
+  DEFAULT_VERSUS_TARGET_SCORE,
   MAX_TIMER_DURATION_SEC,
   MIN_TIMER_DURATION_SEC,
   PlayerRecord,
   TOTAL_CUPS,
+  VERSUS_TARGET_SCORE_OPTIONS,
+  VersusMatchRecord,
+  VersusPlayer,
+  VersusRoundLog,
 } from './types';
 
 const STORAGE_KEY = 'reaction_arena_state_v1';
+const VERSUS_STORAGE_KEY = 'reaction_arena_versus_v1';
 
 interface PersistedStorage {
   eventTimerDurationSec: number;
@@ -16,6 +24,13 @@ interface PersistedStorage {
   records: PlayerRecord[];
   nextRegistrationOrder: number;
   soundEnabled: boolean;
+}
+
+interface PersistedVersusStorage {
+  p1Name: string;
+  p2Name: string;
+  targetScore: number;
+  matchHistory: VersusMatchRecord[];
 }
 
 export function createEmptyCupStates(): boolean[] {
@@ -51,7 +66,23 @@ function normalizeCupStates(input: unknown): boolean[] {
 
 type StateListener = (state: ArenaState) => void;
 type CupListener = (event: CupChangeEvent) => void;
-type TimerAudioListener = (event: 'start' | 'tickWarning' | 'finish' | 'rankUp') => void;
+type TimerAudioListener = (event: AudioCue) => void;
+
+function pickRandomTargetCup(excludeIndex: number | null): number {
+  if (TOTAL_CUPS <= 1) return 0;
+  let next = Math.floor(Math.random() * TOTAL_CUPS);
+  if (excludeIndex !== null && next === excludeIndex) {
+    next = (next + 1 + Math.floor(Math.random() * (TOTAL_CUPS - 1))) % TOTAL_CUPS;
+  }
+  return next;
+}
+
+function computePlayerAvgMs(logs: VersusRoundLog[], player: VersusPlayer): number | null {
+  const times = logs.filter((l) => l.winner === player).map((l) => l.reactionMs);
+  if (times.length === 0) return null;
+  const sum = times.reduce((acc, v) => acc + v, 0);
+  return Math.round(sum / times.length);
+}
 
 export class ArenaStore {
   private state: ArenaState;
@@ -59,15 +90,19 @@ export class ArenaStore {
   private cupListeners = new Set<CupListener>();
   private audioListeners = new Set<TimerAudioListener>();
   private rafId: number | null = null;
+  private versusRafId: number | null = null;
   private lastTickTime = 0;
+  private lastVersusTickTime = 0;
   private lastWarningSecond = -1;
 
   constructor() {
     const persisted = this.loadFromStorage();
+    const versusPersisted = this.loadVersusFromStorage();
     const sorted = sortRecords(persisted.records);
     const locked = persisted.timerLocked || sorted.length > 0;
 
     this.state = {
+      mode: 'solo',
       eventTimerDurationSec: persisted.eventTimerDurationSec,
       timerLocked: locked,
       timerStatus: 'idle',
@@ -81,6 +116,24 @@ export class ArenaStore {
       soundEnabled: persisted.soundEnabled,
       lastSavedId: null,
       rankDeltas: {},
+      versus: {
+        phase: 'idle',
+        p1Name: versusPersisted.p1Name,
+        p2Name: versusPersisted.p2Name,
+        p1Score: 0,
+        p2Score: 0,
+        targetScore: versusPersisted.targetScore,
+        roundNumber: 0,
+        targetCupIndex: null,
+        elapsedMs: 0,
+        roundMisses: [],
+        lastRoundResult: null,
+        roundLogs: [],
+        matchWinner: null,
+        matchHistory: versusPersisted.matchHistory,
+        lastMissCupIndex: null,
+        missFlashToken: 0,
+      },
     };
   }
 
@@ -116,7 +169,7 @@ export class ArenaStore {
     }
   }
 
-  private emitAudio(cue: 'start' | 'tickWarning' | 'finish' | 'rankUp'): void {
+  private emitAudio(cue: AudioCue): void {
     if (!this.state.soundEnabled) return;
     for (const listener of this.audioListeners) {
       listener(cue);
@@ -206,6 +259,75 @@ export class ArenaStore {
         soundEnabled: this.state.soundEnabled,
       };
       localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+  }
+
+  private loadVersusFromStorage(): PersistedVersusStorage {
+    try {
+      const raw = localStorage.getItem(VERSUS_STORAGE_KEY);
+      if (!raw) {
+        return {
+          p1Name: 'PLAYER 1',
+          p2Name: 'PLAYER 2',
+          targetScore: DEFAULT_VERSUS_TARGET_SCORE,
+          matchHistory: [],
+        };
+      }
+      const parsed = JSON.parse(raw) as Partial<PersistedVersusStorage>;
+      const validTarget = VERSUS_TARGET_SCORE_OPTIONS.includes(
+        parsed.targetScore as (typeof VERSUS_TARGET_SCORE_OPTIONS)[number],
+      )
+        ? (parsed.targetScore as number)
+        : DEFAULT_VERSUS_TARGET_SCORE;
+
+      const history: VersusMatchRecord[] = Array.isArray(parsed.matchHistory)
+        ? parsed.matchHistory
+            .filter(
+              (m): m is VersusMatchRecord =>
+                Boolean(
+                  m &&
+                    typeof m.id === 'string' &&
+                    typeof m.p1Name === 'string' &&
+                    typeof m.p2Name === 'string' &&
+                    (m.winner === 1 || m.winner === 2),
+                ),
+            )
+            .slice(0, 30)
+        : [];
+
+      return {
+        p1Name:
+          typeof parsed.p1Name === 'string' && parsed.p1Name.trim()
+            ? parsed.p1Name.slice(0, 20)
+            : 'PLAYER 1',
+        p2Name:
+          typeof parsed.p2Name === 'string' && parsed.p2Name.trim()
+            ? parsed.p2Name.slice(0, 20)
+            : 'PLAYER 2',
+        targetScore: validTarget,
+        matchHistory: history,
+      };
+    } catch {
+      return {
+        p1Name: 'PLAYER 1',
+        p2Name: 'PLAYER 2',
+        targetScore: DEFAULT_VERSUS_TARGET_SCORE,
+        matchHistory: [],
+      };
+    }
+  }
+
+  private saveVersusToStorage(): void {
+    try {
+      const payload: PersistedVersusStorage = {
+        p1Name: this.state.versus.p1Name,
+        p2Name: this.state.versus.p2Name,
+        targetScore: this.state.versus.targetScore,
+        matchHistory: this.state.versus.matchHistory,
+      };
+      localStorage.setItem(VERSUS_STORAGE_KEY, JSON.stringify(payload));
     } catch {
       // Ignore storage quota errors cleanly
     }
@@ -641,8 +763,306 @@ export class ArenaStore {
     this.emit();
   }
 
+  // =========================
+  // 1v1 VERSUS MODE CONTROLS
+  // =========================
+
+  setMode(mode: AppMode): void {
+    if (this.state.mode === mode) return;
+    if (mode === 'versus' && this.state.timerStatus === 'running') {
+      this.pauseTimer();
+    }
+    if (mode === 'solo') {
+      this.stopVersusLoop();
+    }
+    this.state = {
+      ...this.state,
+      mode,
+    };
+    this.emit();
+  }
+
+  setVersusPlayerName(player: VersusPlayer, name: string): void {
+    const trimmed = name.slice(0, 20);
+    this.state = {
+      ...this.state,
+      versus: {
+        ...this.state.versus,
+        p1Name: player === 1 ? trimmed : this.state.versus.p1Name,
+        p2Name: player === 2 ? trimmed : this.state.versus.p2Name,
+      },
+    };
+    this.saveVersusToStorage();
+    this.emit();
+  }
+
+  setVersusTargetScore(targetScore: number): void {
+    const v = this.state.versus;
+    if (v.phase === 'active' || v.phase === 'awaitingWinner') return;
+    if (
+      !VERSUS_TARGET_SCORE_OPTIONS.includes(
+        targetScore as (typeof VERSUS_TARGET_SCORE_OPTIONS)[number],
+      )
+    ) {
+      return;
+    }
+    this.state = {
+      ...this.state,
+      versus: {
+        ...v,
+        targetScore,
+      },
+    };
+    this.saveVersusToStorage();
+    this.emit();
+  }
+
+  startVersusRound(): void {
+    const v = this.state.versus;
+    const isFreshMatch = v.phase === 'idle' || v.phase === 'matchEnd';
+    const nextRound = isFreshMatch ? 1 : v.roundNumber + 1;
+    const nextTarget = pickRandomTargetCup(isFreshMatch ? null : v.targetCupIndex);
+
+    this.lastVersusTickTime = performance.now();
+    this.state = {
+      ...this.state,
+      versus: {
+        ...v,
+        phase: 'active',
+        p1Score: isFreshMatch ? 0 : v.p1Score,
+        p2Score: isFreshMatch ? 0 : v.p2Score,
+        roundNumber: nextRound,
+        targetCupIndex: nextTarget,
+        elapsedMs: 0,
+        roundMisses: [],
+        lastRoundResult: isFreshMatch ? null : v.lastRoundResult,
+        roundLogs: isFreshMatch ? [] : v.roundLogs,
+        matchWinner: null,
+        lastMissCupIndex: null,
+      },
+    };
+    this.emitAudio('targetReveal');
+    this.emit();
+    this.startVersusLoop();
+  }
+
+  rerollVersusTarget(): void {
+    const v = this.state.versus;
+    if (v.phase !== 'active' && v.phase !== 'awaitingWinner') return;
+    const nextTarget = pickRandomTargetCup(v.targetCupIndex);
+    this.lastVersusTickTime = performance.now();
+    this.state = {
+      ...this.state,
+      versus: {
+        ...v,
+        phase: 'active',
+        targetCupIndex: nextTarget,
+        elapsedMs: 0,
+        roundMisses: [],
+        lastMissCupIndex: null,
+      },
+    };
+    this.emitAudio('targetReveal');
+    this.emit();
+    this.startVersusLoop();
+  }
+
+  handleVersusCupHit(index: number): 'hit' | 'miss' | 'ignored' {
+    const v = this.state.versus;
+    if (v.phase !== 'active' || v.targetCupIndex === null) return 'ignored';
+    if (index < 0 || index >= TOTAL_CUPS) return 'ignored';
+
+    if (index === v.targetCupIndex) {
+      this.stopVersusLoop();
+      const now = performance.now();
+      const finalElapsed = Math.max(0, v.elapsedMs + (now - this.lastVersusTickTime));
+      this.state = {
+        ...this.state,
+        versus: {
+          ...v,
+          phase: 'awaitingWinner',
+          elapsedMs: finalElapsed,
+        },
+      };
+      this.emitAudio('targetReveal');
+      this.emit();
+      return 'hit';
+    }
+
+    const nextMisses = v.roundMisses.includes(index)
+      ? v.roundMisses
+      : [...v.roundMisses, index];
+    this.state = {
+      ...this.state,
+      versus: {
+        ...v,
+        roundMisses: nextMisses,
+        lastMissCupIndex: index,
+        missFlashToken: v.missFlashToken + 1,
+      },
+    };
+    this.emitAudio('versusMiss');
+    this.emit();
+    return 'miss';
+  }
+
+  awardVersusPoint(player: VersusPlayer): boolean {
+    const v = this.state.versus;
+    if (v.phase !== 'active' && v.phase !== 'awaitingWinner') return false;
+    if (v.targetCupIndex === null) return false;
+
+    const now = performance.now();
+    const reactionMs = Math.round(
+      v.phase === 'active'
+        ? Math.max(0, v.elapsedMs + (now - this.lastVersusTickTime))
+        : v.elapsedMs,
+    );
+    this.stopVersusLoop();
+
+    const p1Score = v.p1Score + (player === 1 ? 1 : 0);
+    const p2Score = v.p2Score + (player === 2 ? 1 : 0);
+
+    const roundLog: VersusRoundLog = {
+      round: v.roundNumber,
+      targetCupIndex: v.targetCupIndex,
+      winner: player,
+      reactionMs,
+      misses: v.roundMisses.length,
+    };
+    const nextLogs = [...v.roundLogs, roundLog];
+    const isMatchWon = p1Score >= v.targetScore || p2Score >= v.targetScore;
+    const matchWinner: VersusPlayer | null = isMatchWon
+      ? p1Score >= v.targetScore
+        ? 1
+        : 2
+      : null;
+
+    let nextHistory = v.matchHistory;
+    if (isMatchWon && matchWinner) {
+      const p1Label = v.p1Name.trim() || 'PLAYER 1';
+      const p2Label = v.p2Name.trim() || 'PLAYER 2';
+      const record: VersusMatchRecord = {
+        id:
+          typeof crypto !== 'undefined' && crypto.randomUUID
+            ? crypto.randomUUID()
+            : `vs_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        p1Name: p1Label,
+        p2Name: p2Label,
+        p1Score,
+        p2Score,
+        targetScore: v.targetScore,
+        winner: matchWinner,
+        p1AvgMs: computePlayerAvgMs(nextLogs, 1),
+        p2AvgMs: computePlayerAvgMs(nextLogs, 2),
+        roundsPlayed: nextLogs.length,
+        createdAt: Date.now(),
+      };
+      nextHistory = [record, ...v.matchHistory].slice(0, 30);
+    }
+
+    this.state = {
+      ...this.state,
+      versus: {
+        ...v,
+        phase: isMatchWon ? 'matchEnd' : 'roundEnd',
+        p1Score,
+        p2Score,
+        elapsedMs: reactionMs,
+        lastRoundResult: roundLog,
+        roundLogs: nextLogs,
+        matchWinner,
+        matchHistory: nextHistory,
+      },
+    };
+
+    if (isMatchWon) {
+      this.saveVersusToStorage();
+      this.emitAudio('matchVictory');
+    } else {
+      this.emitAudio(player === 1 ? 'versusPoint1' : 'versusPoint2');
+    }
+    this.emit();
+    return true;
+  }
+
+  resetVersusMatch(): void {
+    this.stopVersusLoop();
+    const v = this.state.versus;
+    this.state = {
+      ...this.state,
+      versus: {
+        ...v,
+        phase: 'idle',
+        p1Score: 0,
+        p2Score: 0,
+        roundNumber: 0,
+        targetCupIndex: null,
+        elapsedMs: 0,
+        roundMisses: [],
+        lastRoundResult: null,
+        roundLogs: [],
+        matchWinner: null,
+        lastMissCupIndex: null,
+      },
+    };
+    this.emit();
+  }
+
+  deleteVersusMatch(matchId: string): void {
+    const nextHistory = this.state.versus.matchHistory.filter((m) => m.id !== matchId);
+    this.state = {
+      ...this.state,
+      versus: {
+        ...this.state.versus,
+        matchHistory: nextHistory,
+      },
+    };
+    this.saveVersusToStorage();
+    this.emit();
+  }
+
+  clearVersusHistory(): void {
+    this.state = {
+      ...this.state,
+      versus: {
+        ...this.state.versus,
+        matchHistory: [],
+      },
+    };
+    this.saveVersusToStorage();
+    this.emit();
+  }
+
+  private startVersusLoop(): void {
+    this.stopVersusLoop();
+    const tick = () => {
+      if (this.state.versus.phase !== 'active') return;
+      const now = performance.now();
+      const dt = Math.max(0, now - this.lastVersusTickTime);
+      this.lastVersusTickTime = now;
+      this.state = {
+        ...this.state,
+        versus: {
+          ...this.state.versus,
+          elapsedMs: this.state.versus.elapsedMs + dt,
+        },
+      };
+      this.emit();
+      this.versusRafId = requestAnimationFrame(tick);
+    };
+    this.versusRafId = requestAnimationFrame(tick);
+  }
+
+  private stopVersusLoop(): void {
+    if (this.versusRafId !== null) {
+      cancelAnimationFrame(this.versusRafId);
+      this.versusRafId = null;
+    }
+  }
+
   dispose(): void {
     this.stopLoop();
+    this.stopVersusLoop();
     this.listeners.clear();
     this.cupListeners.clear();
     this.audioListeners.clear();

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { TOTAL_CUPS } from '../types';
+import { AppMode, TOTAL_CUPS, VersusPhase, VersusPlayer } from '../types';
 
 interface CupVisual {
   index: number;
@@ -60,6 +60,10 @@ const _colorBlueViolet = new THREE.Color(0x6366f1);
 const _colorPink = new THREE.Color(0xec4899);
 const _colorHover = new THREE.Color(0x38bdf8);
 const _colorLocked = new THREE.Color(0x475569);
+const _colorGold = new THREE.Color(0xfbbf24);
+const _colorP1 = new THREE.Color(0x38bdf8);
+const _colorP2 = new THREE.Color(0xf472b6);
+const _colorMiss = new THREE.Color(0xf43f5e);
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -192,6 +196,17 @@ export class CyberArenaScene {
   private hoveredCupIndex = -1;
   private interactionLocked = false;
 
+  private mode: AppMode = 'solo';
+  private versusPhase: VersusPhase = 'idle';
+  private versusTargetIndex: number | null = null;
+  private versusRoundWinner: VersusPlayer | null = null;
+  private versusMissSet = new Set<number>();
+  private missFlashTimers = new Float32Array(TOTAL_CUPS);
+  private targetBeaconGroup!: THREE.Group;
+  private targetHaloMesh!: THREE.Mesh<THREE.TorusGeometry, THREE.MeshBasicMaterial>;
+  private targetBeamMesh!: THREE.Mesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
+  private targetBaseRing!: THREE.Mesh<THREE.RingGeometry, THREE.MeshBasicMaterial>;
+
   private scannerBars: THREE.Mesh[] = [];
   private impactLight!: THREE.PointLight;
   private impactLightIntensity = 0;
@@ -253,6 +268,7 @@ export class CyberArenaScene {
     this.setupLighting();
     this.setupFloorAndShelfRack();
     this.setupCups();
+    this.setupTargetBeacon();
     this.setupVfxPools();
     this.bindEvents();
     this.updateCameraFraming(width, height, true);
@@ -574,6 +590,58 @@ export class CyberArenaScene {
     }
   }
 
+  private setupTargetBeacon(): void {
+    this.targetBeaconGroup = new THREE.Group();
+    this.targetBeaconGroup.visible = false;
+    this.scene.add(this.targetBeaconGroup);
+
+    const haloGeo = new THREE.TorusGeometry(0.18, 0.015, 10, 32);
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.95,
+    });
+    this.sharedGeometries.push(haloGeo);
+    this.sharedMaterials.push(haloMat);
+    this.targetHaloMesh = new THREE.Mesh(haloGeo, haloMat);
+    this.targetHaloMesh.rotation.x = Math.PI / 2;
+    this.targetHaloMesh.position.y = CUP_HEIGHT + 0.14;
+    this.targetBeaconGroup.add(this.targetHaloMesh);
+
+    const beamGeo = new THREE.CylinderGeometry(0.145, 0.145, 0.72, 24, 1, true);
+    const beamMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.sharedGeometries.push(beamGeo);
+    this.sharedMaterials.push(beamMat);
+    this.targetBeamMesh = new THREE.Mesh(beamGeo, beamMat);
+    this.targetBeamMesh.position.y = CUP_HEIGHT * 0.86;
+    this.targetBeaconGroup.add(this.targetBeamMesh);
+
+    const baseGeo = new THREE.RingGeometry(0.155, 0.21, 32);
+    const baseMat = new THREE.MeshBasicMaterial({
+      color: 0xfbbf24,
+      transparent: true,
+      opacity: 0.92,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    this.sharedGeometries.push(baseGeo);
+    this.sharedMaterials.push(baseMat);
+    this.targetBaseRing = new THREE.Mesh(baseGeo, baseMat);
+    this.targetBaseRing.rotation.x = -Math.PI / 2;
+    this.targetBaseRing.position.y = 0.008;
+    this.targetBeaconGroup.add(this.targetBaseRing);
+  }
+
   private setupVfxPools(): void {
     const waveGeo = new THREE.RingGeometry(0.13, 0.21, 32);
     this.sharedGeometries.push(waveGeo);
@@ -667,6 +735,7 @@ export class CyberArenaScene {
   }
 
   syncCupStates(cupStates: boolean[], triggerIndex = -1): void {
+    if (this.mode !== 'solo') return;
     for (let i = 0; i < TOTAL_CUPS; i++) {
       const cup = this.cups[i];
       const nextKnocked = Boolean(cupStates[i]);
@@ -679,6 +748,8 @@ export class CyberArenaScene {
             if (triggerIndex !== -1) {
               this.spawnShockwave(pos.x, pos.y, pos.z, 0xec4899);
               this.spawnSparks(pos.x, pos.y, pos.z, 12);
+              (this.sparkPoints.material as THREE.PointsMaterial).color.setHex(0xa855f7);
+              this.impactLight.color.setHex(0xec4899);
               this.impactLight.position.set(pos.x, pos.y + 0.65, pos.z + 0.7);
               this.impactLightIntensity = 6.5;
               this.cameraShake = 0.032;
@@ -692,6 +763,96 @@ export class CyberArenaScene {
         }
       }
     }
+  }
+
+  syncVersusState(
+    mode: AppMode,
+    phase: VersusPhase,
+    targetCupIndex: number | null,
+    roundMisses: number[],
+    roundWinner: VersusPlayer | null,
+    soloCupStates: boolean[],
+  ): void {
+    const modeChanged = this.mode !== mode;
+    this.mode = mode;
+
+    if (mode === 'solo') {
+      this.targetBeaconGroup.visible = false;
+      this.versusTargetIndex = null;
+      this.versusRoundWinner = null;
+      this.versusMissSet.clear();
+      this.missFlashTimers.fill(0);
+      if (modeChanged) {
+        for (let i = 0; i < TOTAL_CUPS; i++) {
+          this.cups[i].knocked = Boolean(soloCupStates[i]);
+        }
+      }
+      return;
+    }
+
+    this.versusPhase = phase;
+    this.versusTargetIndex = targetCupIndex;
+    this.versusRoundWinner = roundWinner;
+    this.versusMissSet.clear();
+    for (const idx of roundMisses) {
+      this.versusMissSet.add(idx);
+    }
+
+    const shouldKnockTarget =
+      phase === 'awaitingWinner' || phase === 'roundEnd' || phase === 'matchEnd';
+
+    for (let i = 0; i < TOTAL_CUPS; i++) {
+      const cup = this.cups[i];
+      const nextKnocked = shouldKnockTarget && targetCupIndex === i;
+      if (cup.knocked !== nextKnocked) {
+        cup.knocked = nextKnocked;
+        cup.fallVelocity = nextKnocked ? 5.6 : -4.2;
+      }
+    }
+
+    if (targetCupIndex !== null && targetCupIndex >= 0 && targetCupIndex < TOTAL_CUPS) {
+      const targetPos = this.cups[targetCupIndex].targetPos;
+      this.targetBeaconGroup.visible = true;
+      this.targetBeaconGroup.position.copy(targetPos);
+
+      const colorHex =
+        phase === 'roundEnd' || phase === 'matchEnd'
+          ? roundWinner === 1
+            ? 0x38bdf8
+            : 0xf472b6
+          : 0xfbbf24;
+      this.targetHaloMesh.material.color.setHex(colorHex);
+      this.targetBeamMesh.material.color.setHex(colorHex);
+      this.targetBaseRing.material.color.setHex(colorHex);
+    } else {
+      this.targetBeaconGroup.visible = false;
+    }
+  }
+
+  triggerVersusScoreFX(cupIndex: number, player: VersusPlayer | 'hit'): void {
+    if (cupIndex < 0 || cupIndex >= TOTAL_CUPS) return;
+    const pos = this.cups[cupIndex].targetPos;
+    const colorHex = player === 1 ? 0x38bdf8 : player === 2 ? 0xf472b6 : 0xfbbf24;
+    this.spawnShockwave(pos.x, pos.y, pos.z, colorHex);
+    this.spawnSparks(pos.x, pos.y, pos.z, player === 'hit' ? 12 : 20);
+    (this.sparkPoints.material as THREE.PointsMaterial).color.setHex(colorHex);
+    this.impactLight.color.setHex(colorHex);
+    this.impactLight.position.set(pos.x, pos.y + 0.65, pos.z + 0.7);
+    this.impactLightIntensity = player === 'hit' ? 6.0 : 8.5;
+    this.cameraShake = player === 'hit' ? 0.025 : 0.048;
+  }
+
+  triggerVersusMissFX(cupIndex: number): void {
+    if (cupIndex < 0 || cupIndex >= TOTAL_CUPS) return;
+    this.missFlashTimers[cupIndex] = 0.65;
+    const cup = this.cups[cupIndex];
+    cup.fallVelocity = 2.6;
+    const pos = cup.targetPos;
+    this.spawnShockwave(pos.x, pos.y, pos.z, 0xf43f5e);
+    this.impactLight.color.setHex(0xf43f5e);
+    this.impactLight.position.set(pos.x, pos.y + 0.55, pos.z + 0.65);
+    this.impactLightIntensity = 4.5;
+    this.cameraShake = 0.024;
   }
 
   setInteractionLocked(locked: boolean): void {
@@ -822,9 +983,24 @@ export class CyberArenaScene {
       this.impactLight.intensity = this.impactLightIntensity;
     }
 
+    if (this.targetBeaconGroup.visible) {
+      const pulse = 1 + Math.sin(elapsed * 7.5) * 0.1;
+      this.targetHaloMesh.position.y = CUP_HEIGHT + 0.15 + Math.sin(elapsed * 5.0) * 0.045;
+      this.targetHaloMesh.scale.setScalar(pulse);
+      this.targetBaseRing.scale.setScalar(1 + Math.sin(elapsed * 6.5) * 0.08);
+      this.targetBeamMesh.material.opacity =
+        this.versusPhase === 'active'
+          ? 0.14 + Math.sin(elapsed * 6.0) * 0.06
+          : 0.2;
+    }
+
     for (let i = 0; i < TOTAL_CUPS; i++) {
       const cup = this.cups[i];
       cup.slotGroup.position.lerp(cup.targetPos, dampFactor);
+
+      if (this.missFlashTimers[i] > 0) {
+        this.missFlashTimers[i] = Math.max(0, this.missFlashTimers[i] - dt);
+      }
 
       const target = cup.knocked ? 1 : 0;
       const stiffness = cup.knocked ? 62 : 48;
@@ -839,10 +1015,12 @@ export class CyberArenaScene {
       );
 
       const clampedP = Math.max(0, cup.fallProgress);
+      const missShake =
+        this.missFlashTimers[i] > 0 ? Math.sin(elapsed * 55 + i) * 0.14 * this.missFlashTimers[i] : 0;
       cup.cupPivot.rotation.set(
         clampedP * (Math.PI * 0.47),
         cup.fallYaw * clampedP,
-        clampedP * 0.14 * (i % 2 === 0 ? 1 : -1),
+        clampedP * 0.14 * (i % 2 === 0 ? 1 : -1) + missShake,
       );
       cup.cupPivot.position.set(
         0,
@@ -851,7 +1029,39 @@ export class CyberArenaScene {
       );
 
       const padMat = cup.padRing.material;
-      if (this.interactionLocked) {
+      if (this.mode === 'versus') {
+        if (this.versusTargetIndex === i) {
+          const targetCol =
+            this.versusPhase === 'roundEnd' || this.versusPhase === 'matchEnd'
+              ? this.versusRoundWinner === 1
+                ? _colorP1
+                : _colorP2
+              : _colorGold;
+          padMat.color.lerp(targetCol, dampFactor * 1.4);
+          padMat.opacity = 1.0;
+          cup.padRing.scale.setScalar(
+            THREE.MathUtils.damp(cup.padRing.scale.x, 1.24, 14, dt),
+          );
+        } else if (this.missFlashTimers[i] > 0 || this.versusMissSet.has(i)) {
+          padMat.color.lerp(_colorMiss, dampFactor * 1.5);
+          padMat.opacity = this.missFlashTimers[i] > 0 ? 1.0 : 0.7;
+          cup.padRing.scale.setScalar(
+            THREE.MathUtils.damp(cup.padRing.scale.x, 1.06, 12, dt),
+          );
+        } else if (!this.interactionLocked && this.hoveredCupIndex === i) {
+          padMat.color.lerp(_colorHover, dampFactor);
+          padMat.opacity = 0.95;
+          cup.padRing.scale.setScalar(
+            THREE.MathUtils.damp(cup.padRing.scale.x, 1.12, 12, dt),
+          );
+        } else {
+          padMat.color.lerp(_colorBlueViolet, dampFactor);
+          padMat.opacity = this.versusPhase === 'active' ? 0.55 : 0.75;
+          cup.padRing.scale.setScalar(
+            THREE.MathUtils.damp(cup.padRing.scale.x, 0.98, 12, dt),
+          );
+        }
+      } else if (this.interactionLocked) {
         padMat.color.lerp(_colorLocked, dampFactor);
         padMat.opacity = 0.4;
       } else if (this.hoveredCupIndex === i) {

@@ -6,7 +6,15 @@ import {
   PendingGuardAction,
   PlayerRecord,
   TOTAL_CUPS,
+  VERSUS_TARGET_SCORE_OPTIONS,
+  VersusMatchRecord,
+  VersusPlayer,
 } from '../types';
+
+export interface ArenaHUDCallbacks {
+  onVersusCupAction?: (result: 'hit' | 'miss', cupIndex: number) => void;
+  onVersusPointAwarded?: (player: VersusPlayer, cupIndex: number) => void;
+}
 
 function escapeHtml(text: string): string {
   return text
@@ -22,13 +30,64 @@ function formatSeconds(ms: number): string {
   return (clamped / 1000).toFixed(1);
 }
 
+function formatReactionSeconds(ms: number): string {
+  const clamped = Math.max(0, ms);
+  return (clamped / 1000).toFixed(2);
+}
+
+function getCupShelfLocation(index: number): string {
+  const floor = Math.floor(index / 10) + 1;
+  const col = (index % 10) + 1;
+  return `${floor}층 ${col}번`;
+}
+
 const RING_RADIUS = 34;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export class ArenaHUD {
   private root: HTMLElement;
   private store: ArenaStore;
+  private callbacks: ArenaHUDCallbacks;
   private stageMountEl!: HTMLDivElement;
+
+  private modeSoloBtn!: HTMLButtonElement;
+  private modeVersusBtn!: HTMLButtonElement;
+
+  // Solo sections
+  private soloRegCardEl!: HTMLDivElement;
+  private soloRingWrapEl!: HTMLDivElement;
+  private soloTopSectionEl!: HTMLElement;
+  private soloChampionCardEl!: HTMLDivElement;
+  private soloLeaderboardCardEl!: HTMLDivElement;
+  private stageNoticeEl!: HTMLDivElement;
+
+  // Versus sections
+  private vsSetupCardEl!: HTMLDivElement;
+  private vsGuideWrapEl!: HTMLDivElement;
+  private vsTopSectionEl!: HTMLElement;
+  private vsMatrixWrapEl!: HTMLDivElement;
+  private vsMatrixEl!: HTMLDivElement;
+  private vsP1Input!: HTMLInputElement;
+  private vsP2Input!: HTMLInputElement;
+  private vsTargetGroupEl!: HTMLDivElement;
+  private vsP1NameLabelEl!: HTMLSpanElement;
+  private vsP2NameLabelEl!: HTMLSpanElement;
+  private vsP1ScoreEl!: HTMLSpanElement;
+  private vsP2ScoreEl!: HTMLSpanElement;
+  private vsP1AwardBtn!: HTMLButtonElement;
+  private vsP2AwardBtn!: HTMLButtonElement;
+  private vsRoundLabelEl!: HTMLSpanElement;
+  private vsTargetNumberEl!: HTMLDivElement;
+  private vsTargetLocEl!: HTMLSpanElement;
+  private vsStopwatchEl!: HTMLDivElement;
+  private vsPrimaryBtn!: HTMLButtonElement;
+  private vsRerollBtn!: HTMLButtonElement;
+  private vsResetMatchBtn!: HTMLButtonElement;
+  private vsOverlayBannerEl!: HTMLDivElement;
+  private vsSummaryCardEl!: HTMLDivElement;
+  private vsHistoryCardEl!: HTMLDivElement;
+  private vsHistoryCountEl!: HTMLSpanElement;
+  private vsHistoryListEl!: HTMLDivElement;
 
   private nameInput!: HTMLInputElement;
   private nameErrorEl!: HTMLParagraphElement;
@@ -76,13 +135,19 @@ export class ArenaHUD {
 
   private pendingAction: PendingGuardAction | null = null;
   private confirmDeleteId: string | null = null;
+  private confirmDeleteVersusId: string | null = null;
   private prevRecordSignature = '';
   private prevCupMatrixSig = '';
+  private prevVsMatrixSig = '';
+  private prevVsHistorySig = '';
+  private prevVsSummarySig = '';
+  private prevVsOverlaySig = '';
   private prevRowTops = new Map<string, number>();
 
-  constructor(root: HTMLElement, store: ArenaStore) {
+  constructor(root: HTMLElement, store: ArenaStore, callbacks: ArenaHUDCallbacks = {}) {
     this.root = root;
     this.store = store;
+    this.callbacks = callbacks;
     this.buildShell();
     this.bindEvents();
   }
@@ -120,8 +185,30 @@ export class ArenaHUD {
             </h1>
           </div>
 
-          <!-- Participant Registration & Save Card -->
-          <div class="cyber-card rounded-xl p-3 flex flex-col gap-2 shrink-0">
+          <!-- Mode Switcher -->
+          <div class="cyber-card rounded-xl p-1 grid grid-cols-2 gap-1 shrink-0" role="tablist" aria-label="게임 모드 선택">
+            <button
+              type="button"
+              role="tab"
+              data-mode-btn="solo"
+              aria-selected="true"
+              class="h-8 rounded-lg font-kr-display text-xs transition-all cursor-pointer whitespace-nowrap"
+            >
+              개인 기록
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-mode-btn="versus"
+              aria-selected="false"
+              class="h-8 rounded-lg font-kr-display text-xs transition-all cursor-pointer whitespace-nowrap"
+            >
+              1대1 대결
+            </button>
+          </div>
+
+          <!-- SOLO: Participant Registration & Save Card -->
+          <div data-solo-reg-card class="cyber-card rounded-xl p-3 flex flex-col gap-2 shrink-0">
             <div class="flex items-center justify-between gap-2">
               <h2 class="font-kr-display text-sm text-purple-200">참가자 등록 · 기록</h2>
               <span
@@ -164,9 +251,52 @@ export class ArenaHUD {
             </div>
           </div>
 
-          <!-- Combined Progress Ring + System Controls (Fits cleanly in 100vh) -->
+          <!-- VERSUS: Player Setup Card -->
+          <div data-vs-setup-card class="hidden cyber-card rounded-xl p-3 flex flex-col gap-2 shrink-0">
+            <div class="flex items-center justify-between gap-2">
+              <h2 class="font-kr-display text-sm text-purple-200">1대1 대결 설정</h2>
+              <span class="font-kr-ui text-[10px] text-amber-300">선착순 정확 명중</span>
+            </div>
+
+            <div class="flex flex-col gap-1.5">
+              <div class="flex items-center gap-1.5">
+                <span class="w-7 text-center font-display text-[11px] font-bold text-sky-300 shrink-0">P1</span>
+                <input
+                  type="text"
+                  data-vs-p1-input
+                  maxlength="20"
+                  placeholder="PLAYER 1"
+                  aria-label="플레이어 1 이름"
+                  class="font-kr-ui flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#070919] border border-sky-500/45 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-300 focus:shadow-[0_0_12px_rgba(56,189,248,0.28)] transition-all"
+                />
+              </div>
+              <div class="flex items-center gap-1.5">
+                <span class="w-7 text-center font-display text-[11px] font-bold text-pink-300 shrink-0">P2</span>
+                <input
+                  type="text"
+                  data-vs-p2-input
+                  maxlength="20"
+                  placeholder="PLAYER 2"
+                  aria-label="플레이어 2 이름"
+                  class="font-kr-ui flex-1 min-w-0 h-8 px-2.5 rounded-lg bg-[#070919] border border-pink-500/45 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-pink-300 focus:shadow-[0_0_12px_rgba(244,114,182,0.28)] transition-all"
+                />
+              </div>
+            </div>
+
+            <div class="flex items-center justify-between gap-2 pt-0.5">
+              <span class="font-kr-ui text-[11px] text-slate-400 whitespace-nowrap">목표 점수</span>
+              <div data-vs-target-group class="flex items-center gap-1">
+                ${VERSUS_TARGET_SCORE_OPTIONS.map(
+                  (score) =>
+                    `<button type="button" data-vs-target="${score}" class="h-7 px-2 rounded-md border font-mono-tabular text-[11px] font-semibold transition-all cursor-pointer">${score}점</button>`,
+                ).join('')}
+              </div>
+            </div>
+          </div>
+
+          <!-- Combined Progress Ring / Versus Guide + System Controls (Fits cleanly in 100vh) -->
           <div class="cyber-card rounded-xl p-3 md:flex-1 min-h-0 flex flex-col justify-between gap-2">
-            <div class="hidden md:flex items-center gap-3">
+            <div data-solo-ring-wrap class="hidden md:flex items-center gap-3">
               <div class="relative w-20 h-20 shrink-0 flex items-center justify-center">
                 <svg class="w-20 h-20 -rotate-90" viewBox="0 0 84 84" aria-hidden="true">
                   <defs>
@@ -213,6 +343,16 @@ export class ArenaHUD {
               </div>
             </div>
 
+            <div data-vs-guide-wrap class="hidden md:flex flex-col gap-1.5 text-[11px] font-kr-ui text-slate-300 leading-snug">
+              <span class="font-kr-display text-xs text-purple-200">진행 규칙 · 단축키</span>
+              <p class="text-slate-400">황금빛 목표 컵을 먼저 정확하게 맞춘 선수에게 +1점이 부여됩니다. 오답 컵은 점수가 오르지 않습니다.</p>
+              <div class="grid grid-cols-3 gap-1 pt-0.5 text-center font-mono-tabular text-[10px]">
+                <div class="rounded bg-[#070919] border border-sky-500/35 py-1 text-sky-300">Q · P1</div>
+                <div class="rounded bg-[#070919] border border-pink-500/35 py-1 text-pink-300">P · P2</div>
+                <div class="rounded bg-[#070919] border border-purple-500/35 py-1 text-purple-200">Space · 시작</div>
+              </div>
+            </div>
+
             <div class="pt-2 border-t border-purple-500/20 flex flex-col gap-2">
               <div class="flex items-center justify-between gap-2">
                 <span data-sound-label class="font-kr-ui text-xs font-medium text-slate-200">사운드 켜짐</span>
@@ -244,8 +384,8 @@ export class ArenaHUD {
 
         <!-- CENTER STAGE COLUMN: Compact Top Telemetry Strip + 3D Cyberpunk Arena -->
         <main class="flex-1 min-w-0 flex flex-col gap-2.5 min-h-0">
-          <!-- Top Telemetry Row: Always 2 columns from sm(640px) upward so 3D viewport gets full vertical room -->
-          <section aria-label="타이머 및 종이컵 카운터" class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 shrink-0">
+          <!-- SOLO Top Telemetry Row: Always 2 columns from sm(640px) upward so 3D viewport gets full vertical room -->
+          <section data-solo-top-section aria-label="타이머 및 종이컵 카운터" class="grid grid-cols-1 sm:grid-cols-12 gap-2.5 shrink-0">
             <!-- Timer Module -->
             <div class="sm:col-span-6 cyber-card rounded-xl p-3 flex flex-col justify-between gap-2">
               <div class="flex items-center justify-between gap-2">
@@ -354,6 +494,94 @@ export class ArenaHUD {
             </div>
           </section>
 
+          <!-- VERSUS Top Scoreboard & Target Strip -->
+          <section data-vs-top-section aria-label="1대1 대결 스코어보드" class="hidden flex-col gap-2 shrink-0">
+            <div class="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+              <!-- P1 Scoreboard -->
+              <div class="sm:col-span-4 cyber-card rounded-xl p-2.5 border border-sky-400/40 flex flex-col justify-between gap-1.5">
+                <div class="flex items-center justify-between gap-1.5">
+                  <span data-vs-p1-name class="font-kr-display text-sm text-sky-300 truncate">PLAYER 1</span>
+                  <span class="font-mono-tabular text-[10px] text-sky-300/80 shrink-0">P1 · Q</span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <span data-vs-p1-score class="font-display text-4xl font-bold text-sky-300 leading-none">0</span>
+                  <button
+                    type="button"
+                    data-vs-p1-award
+                    class="h-9 px-3 rounded-lg bg-gradient-to-br from-sky-500 to-blue-600 hover:brightness-110 active:scale-[0.98] border border-sky-300/50 font-kr-display text-xs text-white shadow-[0_0_16px_rgba(56,189,248,0.38)] disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap transition-all cursor-pointer"
+                  >
+                    P1 득점
+                  </button>
+                </div>
+              </div>
+
+              <!-- Target Cup & Stopwatch -->
+              <div class="sm:col-span-4 cyber-card-featured rounded-xl p-2.5 flex flex-col justify-between gap-1.5 text-center">
+                <div class="flex items-center justify-between gap-1 text-[11px]">
+                  <span data-vs-round-label class="font-display font-bold text-purple-200 tracking-wider">READY</span>
+                  <span data-vs-stopwatch class="font-mono-tabular font-bold text-amber-300">0.00s</span>
+                </div>
+                <div class="flex items-center justify-center gap-2">
+                  <span class="font-kr-ui text-[11px] text-slate-400">목표</span>
+                  <div data-vs-target-number class="font-display text-3xl font-bold text-amber-300 leading-none">--</div>
+                  <span data-vs-target-loc class="font-kr-ui text-xs font-semibold text-amber-200/90">--</span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    data-vs-primary-btn
+                    class="btn-cyber-primary font-kr-display flex-1 h-7 px-2 rounded-lg text-xs whitespace-nowrap cursor-pointer"
+                  >
+                    라운드 시작
+                  </button>
+                  <button
+                    type="button"
+                    data-vs-reroll-btn
+                    title="목표 컵 다시 뽑기"
+                    class="btn-cyber-ghost font-kr-ui h-7 px-2 rounded-lg text-[11px] whitespace-nowrap disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                  >
+                    재추첨
+                  </button>
+                  <button
+                    type="button"
+                    data-vs-reset-match-btn
+                    title="현재 매치 점수 초기화"
+                    class="btn-cyber-ghost font-kr-ui h-7 px-2 rounded-lg text-[11px] whitespace-nowrap cursor-pointer"
+                  >
+                    초기화
+                  </button>
+                </div>
+              </div>
+
+              <!-- P2 Scoreboard -->
+              <div class="sm:col-span-4 cyber-card rounded-xl p-2.5 border border-pink-400/40 flex flex-col justify-between gap-1.5">
+                <div class="flex items-center justify-between gap-1.5">
+                  <span data-vs-p2-name class="font-kr-display text-sm text-pink-300 truncate">PLAYER 2</span>
+                  <span class="font-mono-tabular text-[10px] text-pink-300/80 shrink-0">P2 · P</span>
+                </div>
+                <div class="flex items-center justify-between gap-2">
+                  <span data-vs-p2-score class="font-display text-4xl font-bold text-pink-300 leading-none">0</span>
+                  <button
+                    type="button"
+                    data-vs-p2-award
+                    class="h-9 px-3 rounded-lg bg-gradient-to-br from-pink-500 to-rose-600 hover:brightness-110 active:scale-[0.98] border border-pink-300/50 font-kr-display text-xs text-white shadow-[0_0_16px_rgba(244,114,182,0.38)] disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap transition-all cursor-pointer"
+                  >
+                    P2 득점
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Compact 10x3 Target Accuracy Matrix -->
+            <div data-vs-matrix-wrap class="cyber-card rounded-xl px-2.5 py-2">
+              <div
+                data-vs-matrix
+                class="grid grid-cols-[repeat(10,minmax(0,1fr))] gap-1"
+                aria-label="1대1 대결 30개 종이컵 정확도 매트릭스"
+              ></div>
+            </div>
+          </section>
+
           <!-- Center 3D Cyberpunk Arena Viewport -->
           <section
             aria-label="3D 종이컵 경기장"
@@ -363,7 +591,7 @@ export class ArenaHUD {
 
             <!-- Top Operator Sync Notice & Finished Lock Banner -->
             <div class="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-start justify-between gap-2 z-10">
-              <div class="font-kr-ui px-2.5 py-1 rounded-lg bg-[#080a1d]/90 border border-purple-500/30 text-[11px] text-slate-300">
+              <div data-stage-notice class="font-kr-ui px-2.5 py-1 rounded-lg bg-[#080a1d]/90 border border-purple-500/30 text-[11px] text-slate-300">
                 실제 컵은 자동 감지되지 않으며 운영자 입력과 3D 컵(30개)이 동기화됩니다.
               </div>
               <div
@@ -373,6 +601,9 @@ export class ArenaHUD {
                 타이머 종료 · 점수 입력 잠금됨 · '기록 저장' 후 '다음 참가자' 진행
               </div>
             </div>
+
+            <!-- 1v1 Versus Dynamic Overlay Banner (Bottom Center) -->
+            <div data-vs-overlay-banner class="hidden absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 max-w-[94%]"></div>
 
             <!-- WebGL Context Lost Fallback -->
             <div
@@ -387,16 +618,16 @@ export class ArenaHUD {
           </section>
         </main>
 
-        <!-- RIGHT RAIL: #1 Champion Spotlight + Real-Time Leaderboard (Internal Scroll Only) -->
+        <!-- RIGHT RAIL: #1 Champion / Live Duel + Leaderboard / Match History (Internal Scroll Only) -->
         <aside
-          aria-label="실시간 리더보드"
+          aria-label="실시간 리더보드 및 대전 전적"
           class="w-full md:w-[260px] lg:w-[296px] xl:w-[336px] shrink-0 flex flex-col gap-2.5 min-h-0"
         >
-          <!-- #1 Champion Spotlight Card -->
-          <div data-champion-card class="cyber-card-featured rounded-xl p-3 shrink-0"></div>
+          <!-- SOLO: #1 Champion Spotlight Card -->
+          <div data-solo-champion-card class="cyber-card-featured rounded-xl p-3 shrink-0"></div>
 
-          <!-- Real-Time Leaderboard List -->
-          <div class="cyber-card rounded-xl flex-1 min-h-0 flex flex-col overflow-hidden">
+          <!-- SOLO: Real-Time Leaderboard List -->
+          <div data-solo-leaderboard-card class="cyber-card rounded-xl flex-1 min-h-0 flex flex-col overflow-hidden">
             <div class="px-3.5 py-2.5 border-b border-purple-500/20 flex items-center justify-between gap-2 shrink-0">
               <div class="min-w-0">
                 <h2 class="font-kr-display text-sm text-white tracking-wide">실시간 리더보드</h2>
@@ -409,6 +640,27 @@ export class ArenaHUD {
 
             <div
               data-leaderboard-list
+              class="flex-1 min-h-0 overflow-y-auto cyber-scroll p-2.5 space-y-2"
+            ></div>
+          </div>
+
+          <!-- VERSUS: Live Head-to-Head Card -->
+          <div data-vs-summary-card class="hidden cyber-card-featured rounded-xl p-3 shrink-0"></div>
+
+          <!-- VERSUS: Match History List -->
+          <div data-vs-history-card class="hidden cyber-card rounded-xl flex-1 min-h-0 flex flex-col overflow-hidden">
+            <div class="px-3.5 py-2.5 border-b border-purple-500/20 flex items-center justify-between gap-2 shrink-0">
+              <div class="min-w-0">
+                <h2 class="font-kr-display text-sm text-white tracking-wide">1대1 대전 전적</h2>
+                <p class="font-kr-ui text-[11px] text-slate-400 truncate">최근 경기 결과 · 평균 반응속도</p>
+              </div>
+              <span data-vs-history-count class="font-mono-tabular text-xs font-bold text-pink-300 whitespace-nowrap">
+                0경기
+              </span>
+            </div>
+
+            <div
+              data-vs-history-list
               class="flex-1 min-h-0 overflow-y-auto cyber-scroll p-2.5 space-y-2"
             ></div>
           </div>
@@ -449,6 +701,43 @@ export class ArenaHUD {
     `;
 
     this.stageMountEl = this.root.querySelector('[data-stage-mount]')!;
+    this.modeSoloBtn = this.root.querySelector('[data-mode-btn="solo"]')!;
+    this.modeVersusBtn = this.root.querySelector('[data-mode-btn="versus"]')!;
+
+    this.soloRegCardEl = this.root.querySelector('[data-solo-reg-card]')!;
+    this.soloRingWrapEl = this.root.querySelector('[data-solo-ring-wrap]')!;
+    this.soloTopSectionEl = this.root.querySelector('[data-solo-top-section]')!;
+    this.soloChampionCardEl = this.root.querySelector('[data-solo-champion-card]')!;
+    this.soloLeaderboardCardEl = this.root.querySelector('[data-solo-leaderboard-card]')!;
+    this.stageNoticeEl = this.root.querySelector('[data-stage-notice]')!;
+
+    this.vsSetupCardEl = this.root.querySelector('[data-vs-setup-card]')!;
+    this.vsGuideWrapEl = this.root.querySelector('[data-vs-guide-wrap]')!;
+    this.vsTopSectionEl = this.root.querySelector('[data-vs-top-section]')!;
+    this.vsMatrixWrapEl = this.root.querySelector('[data-vs-matrix-wrap]')!;
+    this.vsMatrixEl = this.root.querySelector('[data-vs-matrix]')!;
+    this.vsP1Input = this.root.querySelector('[data-vs-p1-input]')!;
+    this.vsP2Input = this.root.querySelector('[data-vs-p2-input]')!;
+    this.vsTargetGroupEl = this.root.querySelector('[data-vs-target-group]')!;
+    this.vsP1NameLabelEl = this.root.querySelector('[data-vs-p1-name]')!;
+    this.vsP2NameLabelEl = this.root.querySelector('[data-vs-p2-name]')!;
+    this.vsP1ScoreEl = this.root.querySelector('[data-vs-p1-score]')!;
+    this.vsP2ScoreEl = this.root.querySelector('[data-vs-p2-score]')!;
+    this.vsP1AwardBtn = this.root.querySelector('[data-vs-p1-award]')!;
+    this.vsP2AwardBtn = this.root.querySelector('[data-vs-p2-award]')!;
+    this.vsRoundLabelEl = this.root.querySelector('[data-vs-round-label]')!;
+    this.vsTargetNumberEl = this.root.querySelector('[data-vs-target-number]')!;
+    this.vsTargetLocEl = this.root.querySelector('[data-vs-target-loc]')!;
+    this.vsStopwatchEl = this.root.querySelector('[data-vs-stopwatch]')!;
+    this.vsPrimaryBtn = this.root.querySelector('[data-vs-primary-btn]')!;
+    this.vsRerollBtn = this.root.querySelector('[data-vs-reroll-btn]')!;
+    this.vsResetMatchBtn = this.root.querySelector('[data-vs-reset-match-btn]')!;
+    this.vsOverlayBannerEl = this.root.querySelector('[data-vs-overlay-banner]')!;
+    this.vsSummaryCardEl = this.root.querySelector('[data-vs-summary-card]')!;
+    this.vsHistoryCardEl = this.root.querySelector('[data-vs-history-card]')!;
+    this.vsHistoryCountEl = this.root.querySelector('[data-vs-history-count]')!;
+    this.vsHistoryListEl = this.root.querySelector('[data-vs-history-list]')!;
+
     this.nameInput = this.root.querySelector('[data-name-input]')!;
     this.nameErrorEl = this.root.querySelector('[data-name-error]')!;
     this.unsavedNoticeEl = this.root.querySelector('[data-unsaved-notice]')!;
@@ -482,7 +771,7 @@ export class ArenaHUD {
     this.finishedBannerEl = this.root.querySelector('[data-finished-banner]')!;
     this.webglLostBannerEl = this.root.querySelector('[data-webgl-lost]')!;
 
-    this.championCardEl = this.root.querySelector('[data-champion-card]')!;
+    this.championCardEl = this.soloChampionCardEl;
     this.leaderboardListEl = this.root.querySelector('[data-leaderboard-list]')!;
     this.leaderboardCountEl = this.root.querySelector('[data-leaderboard-count]')!;
 
@@ -495,6 +784,14 @@ export class ArenaHUD {
   }
 
   private bindEvents(): void {
+    this.modeSoloBtn.addEventListener('click', () => {
+      this.store.setMode('solo');
+    });
+
+    this.modeVersusBtn.addEventListener('click', () => {
+      this.store.setMode('versus');
+    });
+
     this.soundSwitchBtn.addEventListener('click', () => {
       const current = this.store.getState().soundEnabled;
       this.store.setSoundEnabled(!current);
@@ -502,11 +799,81 @@ export class ArenaHUD {
 
     this.resetEventBtn.addEventListener('click', () => {
       const state = this.store.getState();
+      if (state.mode === 'versus') {
+        if (state.versus.matchHistory.length === 0) return;
+        this.openGuardModal({ type: 'clearVersusHistory' });
+        return;
+      }
       if (state.records.length === 0 && !state.hasUnsavedChanges && !state.timerLocked) {
         this.store.resetEvent();
         return;
       }
       this.openGuardModal({ type: 'resetEvent' });
+    });
+
+    // Versus Mode event handlers
+    this.vsP1Input.addEventListener('input', () => {
+      this.store.setVersusPlayerName(1, this.vsP1Input.value);
+    });
+
+    this.vsP2Input.addEventListener('input', () => {
+      this.store.setVersusPlayerName(2, this.vsP2Input.value);
+    });
+
+    this.vsTargetGroupEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest('[data-vs-target]') as HTMLElement | null;
+      if (!btn) return;
+      const val = Number(btn.dataset.vsTarget);
+      if (Number.isInteger(val)) {
+        this.store.setVersusTargetScore(val);
+      }
+    });
+
+    this.vsPrimaryBtn.addEventListener('click', () => {
+      this.store.startVersusRound();
+    });
+
+    this.vsRerollBtn.addEventListener('click', () => {
+      this.store.rerollVersusTarget();
+    });
+
+    this.vsResetMatchBtn.addEventListener('click', () => {
+      this.store.resetVersusMatch();
+    });
+
+    this.vsP1AwardBtn.addEventListener('click', () => {
+      this.awardVersusWithFX(1);
+    });
+
+    this.vsP2AwardBtn.addEventListener('click', () => {
+      this.awardVersusWithFX(2);
+    });
+
+    this.vsMatrixEl.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest('[data-vs-cup-idx]') as HTMLElement | null;
+      if (!btn) return;
+      const idx = Number(btn.dataset.vsCupIdx);
+      if (Number.isInteger(idx)) {
+        this.triggerVersusCupHit(idx);
+      }
+    });
+
+    this.vsOverlayBannerEl.addEventListener('click', (e) => {
+      const target = e.target as HTMLElement;
+      if (target.closest('[data-vs-ov-p1]')) {
+        this.awardVersusWithFX(1);
+      } else if (target.closest('[data-vs-ov-p2]')) {
+        this.awardVersusWithFX(2);
+      } else if (target.closest('[data-vs-ov-next]')) {
+        this.store.startVersusRound();
+      }
+    });
+
+    this.vsHistoryListEl.addEventListener('click', (e) => {
+      const delBtn = (e.target as HTMLElement).closest('[data-vs-del-id]') as HTMLElement | null;
+      if (!delBtn) return;
+      const id = delBtn.dataset.vsDelId!;
+      this.openDeleteVersusModal(id);
     });
 
     this.nameInput.addEventListener('input', () => {
@@ -626,6 +993,11 @@ export class ArenaHUD {
     });
 
     this.modalPrimaryBtn.addEventListener('click', () => {
+      if (this.confirmDeleteVersusId) {
+        this.store.deleteVersusMatch(this.confirmDeleteVersusId);
+        this.closeModal();
+        return;
+      }
       if (this.confirmDeleteId) {
         this.store.deleteRecord(this.confirmDeleteId);
         this.closeModal();
@@ -635,6 +1007,11 @@ export class ArenaHUD {
       const action = this.pendingAction;
       if (action.type === 'resetEvent') {
         this.store.resetEvent();
+        this.closeModal();
+        return;
+      }
+      if (action.type === 'clearVersusHistory') {
+        this.store.clearVersusHistory();
         this.closeModal();
         return;
       }
@@ -649,7 +1026,7 @@ export class ArenaHUD {
     });
 
     this.modalSecondaryBtn.addEventListener('click', () => {
-      if (this.confirmDeleteId) {
+      if (this.confirmDeleteId || this.confirmDeleteVersusId) {
         this.closeModal();
         return;
       }
@@ -660,12 +1037,46 @@ export class ArenaHUD {
     });
   }
 
+  private triggerVersusCupHit(cupIndex: number): void {
+    const result = this.store.handleVersusCupHit(cupIndex);
+    if (result === 'hit' || result === 'miss') {
+      this.callbacks.onVersusCupAction?.(result, cupIndex);
+    }
+  }
+
+  private awardVersusWithFX(player: VersusPlayer): void {
+    const targetIdx = this.store.getState().versus.targetCupIndex;
+    const ok = this.store.awardVersusPoint(player);
+    if (ok && targetIdx !== null) {
+      this.callbacks.onVersusPointAwarded?.(player, targetIdx);
+    }
+  }
+
   private handleGlobalKeyDown = (e: KeyboardEvent): void => {
     const active = document.activeElement;
     if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) {
       return;
     }
     if (!this.modalBackdropEl.classList.contains('hidden')) return;
+
+    const state = this.store.getState();
+    if (state.mode === 'versus') {
+      const key = e.key.toLowerCase();
+      if (key === 'q') {
+        e.preventDefault();
+        this.awardVersusWithFX(1);
+      } else if (key === 'p') {
+        e.preventDefault();
+        this.awardVersusWithFX(2);
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        const phase = state.versus.phase;
+        if (phase === 'idle' || phase === 'roundEnd' || phase === 'matchEnd') {
+          this.store.startVersusRound();
+        }
+      }
+      return;
+    }
 
     if (e.key === 'ArrowUp') {
       e.preventDefault();
@@ -675,7 +1086,7 @@ export class ArenaHUD {
       this.store.restoreLastCup();
     } else if (e.key === ' ') {
       e.preventDefault();
-      const status = this.store.getState().timerStatus;
+      const status = state.timerStatus;
       if (status === 'running') {
         this.store.pauseTimer();
       } else if (status === 'idle' || status === 'paused') {
@@ -711,6 +1122,7 @@ export class ArenaHUD {
 
   private openGuardModal(action: PendingGuardAction): void {
     this.confirmDeleteId = null;
+    this.confirmDeleteVersusId = null;
     this.pendingAction = action;
 
     if (action.type === 'resetEvent') {
@@ -718,6 +1130,14 @@ export class ArenaHUD {
       this.modalDescEl.textContent =
         '모든 참가자 순위 기록을 삭제하고 행사 제한 시간 잠금을 해제합니다. 계속하시겠습니까?';
       this.modalPrimaryBtn.textContent = '모두 초기화';
+      this.modalPrimaryBtn.className =
+        'btn-cyber-pink font-kr-display px-4 py-2 rounded-xl text-xs';
+      this.modalSecondaryBtn.classList.add('hidden');
+    } else if (action.type === 'clearVersusHistory') {
+      this.modalTitleEl.textContent = '대전 전적 초기화';
+      this.modalDescEl.textContent =
+        '저장된 모든 1대1 대전 전적을 삭제합니다. 계속하시겠습니까?';
+      this.modalPrimaryBtn.textContent = '전적 삭제';
       this.modalPrimaryBtn.className =
         'btn-cyber-pink font-kr-display px-4 py-2 rounded-xl text-xs';
       this.modalSecondaryBtn.classList.add('hidden');
@@ -739,6 +1159,7 @@ export class ArenaHUD {
     const rec = this.store.getState().records.find((r) => r.id === recordId);
     if (!rec) return;
     this.pendingAction = null;
+    this.confirmDeleteVersusId = null;
     this.confirmDeleteId = recordId;
     this.modalTitleEl.textContent = '참가자 기록 삭제';
     this.modalDescEl.textContent = `"${rec.name}" (${rec.cupsKnocked}개) 기록을 리더보드에서 삭제하시겠습니까?`;
@@ -749,9 +1170,25 @@ export class ArenaHUD {
     this.modalBackdropEl.classList.remove('hidden');
   }
 
+  private openDeleteVersusModal(matchId: string): void {
+    const rec = this.store.getState().versus.matchHistory.find((m) => m.id === matchId);
+    if (!rec) return;
+    this.pendingAction = null;
+    this.confirmDeleteId = null;
+    this.confirmDeleteVersusId = matchId;
+    this.modalTitleEl.textContent = '대전 기록 삭제';
+    this.modalDescEl.textContent = `"${rec.p1Name}" (${rec.p1Score}) vs "${rec.p2Name}" (${rec.p2Score}) 전적을 삭제하시겠습니까?`;
+    this.modalPrimaryBtn.textContent = '삭제';
+    this.modalPrimaryBtn.className =
+      'btn-cyber-pink font-kr-display px-4 py-2 rounded-xl text-xs';
+    this.modalSecondaryBtn.classList.add('hidden');
+    this.modalBackdropEl.classList.remove('hidden');
+  }
+
   private closeModal(): void {
     this.pendingAction = null;
     this.confirmDeleteId = null;
+    this.confirmDeleteVersusId = null;
     this.modalBackdropEl.classList.add('hidden');
   }
 
@@ -764,6 +1201,42 @@ export class ArenaHUD {
     this.soundThumbEl.className = state.soundEnabled
       ? 'w-4 h-4 rounded-full bg-white shadow transition-transform translate-x-5'
       : 'w-4 h-4 rounded-full bg-slate-300 shadow transition-transform translate-x-0';
+
+    const isVersus = state.mode === 'versus';
+    this.modeSoloBtn.setAttribute('aria-selected', String(!isVersus));
+    this.modeVersusBtn.setAttribute('aria-selected', String(isVersus));
+    this.modeSoloBtn.className = !isVersus
+      ? 'h-8 rounded-lg font-kr-display text-xs bg-gradient-to-r from-purple-600 to-blue-500 text-white shadow-[0_0_14px_rgba(139,92,246,0.45)] transition-all cursor-pointer whitespace-nowrap'
+      : 'h-8 rounded-lg font-kr-display text-xs text-slate-400 hover:text-slate-200 transition-all cursor-pointer whitespace-nowrap';
+    this.modeVersusBtn.className = isVersus
+      ? 'h-8 rounded-lg font-kr-display text-xs bg-gradient-to-r from-sky-500 via-purple-500 to-pink-500 text-white shadow-[0_0_14px_rgba(236,72,153,0.45)] transition-all cursor-pointer whitespace-nowrap'
+      : 'h-8 rounded-lg font-kr-display text-xs text-slate-400 hover:text-slate-200 transition-all cursor-pointer whitespace-nowrap';
+
+    this.soloRegCardEl.classList.toggle('hidden', isVersus);
+    this.soloRingWrapEl.classList.toggle('md:flex', !isVersus);
+    this.soloTopSectionEl.classList.toggle('hidden', isVersus);
+    this.soloChampionCardEl.classList.toggle('hidden', isVersus);
+    this.soloLeaderboardCardEl.classList.toggle('hidden', isVersus);
+
+    this.vsSetupCardEl.classList.toggle('hidden', !isVersus);
+    this.vsGuideWrapEl.classList.toggle('md:flex', isVersus);
+    this.vsTopSectionEl.classList.toggle('hidden', !isVersus);
+    this.vsTopSectionEl.classList.toggle('flex', isVersus);
+    this.vsSummaryCardEl.classList.toggle('hidden', !isVersus);
+    this.vsHistoryCardEl.classList.toggle('hidden', !isVersus);
+
+    this.resetEventBtn.textContent = isVersus ? '대전 전적 초기화' : '새 행사 초기화';
+    this.stageNoticeEl.textContent = isVersus
+      ? '황금빛 목표 컵을 먼저 정확히 맞춘 선수에게 득점 버튼을 누르거나 3D 컵을 클릭하세요.'
+      : '실제 컵은 자동 감지되지 않으며 운영자 입력과 3D 컵(30개)이 동기화됩니다.';
+
+    if (isVersus) {
+      this.finishedBannerEl.classList.add('hidden');
+      this.renderVersus(state);
+      return;
+    }
+
+    this.vsOverlayBannerEl.classList.add('hidden');
 
     if (this.nameInput.value !== state.draftName) {
       this.nameInput.value = state.draftName;
@@ -894,6 +1367,291 @@ export class ArenaHUD {
       this.renderChampionSpotlight(state.records[0]);
       this.renderLeaderboard(state);
     }
+  }
+
+  private renderVersus(state: ArenaState): void {
+    const v = state.versus;
+    const p1Label = v.p1Name.trim() || 'PLAYER 1';
+    const p2Label = v.p2Name.trim() || 'PLAYER 2';
+
+    if (this.vsP1Input.value !== v.p1Name) {
+      this.vsP1Input.value = v.p1Name;
+    }
+    if (this.vsP2Input.value !== v.p2Name) {
+      this.vsP2Input.value = v.p2Name;
+    }
+
+    const canChangeTarget = v.phase !== 'active' && v.phase !== 'awaitingWinner';
+    this.vsTargetGroupEl.querySelectorAll<HTMLButtonElement>('[data-vs-target]').forEach((btn) => {
+      const score = Number(btn.dataset.vsTarget);
+      const active = score === v.targetScore;
+      btn.disabled = !canChangeTarget;
+      btn.className = active
+        ? 'h-7 px-2 rounded-md border border-amber-300/70 bg-amber-500/20 text-amber-200 font-mono-tabular text-[11px] font-bold transition-all cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed'
+        : 'h-7 px-2 rounded-md border border-purple-500/25 bg-[#070919] text-slate-400 hover:border-purple-400/60 hover:text-slate-200 font-mono-tabular text-[11px] font-semibold transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
+    });
+
+    this.vsP1NameLabelEl.textContent = p1Label;
+    this.vsP2NameLabelEl.textContent = p2Label;
+    this.vsP1ScoreEl.textContent = String(v.p1Score);
+    this.vsP2ScoreEl.textContent = String(v.p2Score);
+
+    const canAward = v.phase === 'active' || v.phase === 'awaitingWinner';
+    this.vsP1AwardBtn.disabled = !canAward;
+    this.vsP2AwardBtn.disabled = !canAward;
+    this.vsRerollBtn.disabled = !canAward;
+
+    if (v.phase === 'idle') {
+      this.vsRoundLabelEl.textContent = `READY · ${v.targetScore}점 선취`;
+      this.vsTargetNumberEl.textContent = '--';
+      this.vsTargetLocEl.textContent = '대기 중';
+      this.vsStopwatchEl.textContent = '0.00s';
+      this.vsPrimaryBtn.textContent = '라운드 시작';
+      this.vsPrimaryBtn.disabled = false;
+      this.vsPrimaryBtn.className =
+        'btn-cyber-primary font-kr-display flex-1 h-7 px-2 rounded-lg text-xs whitespace-nowrap cursor-pointer';
+    } else if (v.phase === 'active') {
+      this.vsRoundLabelEl.textContent = `ROUND ${v.roundNumber}`;
+      this.vsTargetNumberEl.textContent =
+        v.targetCupIndex !== null ? `#${v.targetCupIndex + 1}` : '--';
+      this.vsTargetLocEl.textContent =
+        v.targetCupIndex !== null ? getCupShelfLocation(v.targetCupIndex) : '--';
+      this.vsStopwatchEl.textContent = `${formatReactionSeconds(v.elapsedMs)}s`;
+      this.vsPrimaryBtn.textContent = '진행 중';
+      this.vsPrimaryBtn.disabled = true;
+      this.vsPrimaryBtn.className =
+        'font-kr-display flex-1 h-7 px-2 rounded-lg bg-slate-800/80 border border-slate-700 text-slate-500 text-xs cursor-not-allowed whitespace-nowrap';
+    } else if (v.phase === 'awaitingWinner') {
+      this.vsRoundLabelEl.textContent = `ROUND ${v.roundNumber} · 명중!`;
+      this.vsTargetNumberEl.textContent =
+        v.targetCupIndex !== null ? `#${v.targetCupIndex + 1}` : '--';
+      this.vsTargetLocEl.textContent = '승자 선택';
+      this.vsStopwatchEl.textContent = `${formatReactionSeconds(v.elapsedMs)}s`;
+      this.vsPrimaryBtn.textContent = '판정 대기';
+      this.vsPrimaryBtn.disabled = true;
+      this.vsPrimaryBtn.className =
+        'font-kr-display flex-1 h-7 px-2 rounded-lg bg-amber-950/60 border border-amber-400/50 text-amber-200 text-xs cursor-not-allowed whitespace-nowrap';
+    } else if (v.phase === 'roundEnd') {
+      this.vsRoundLabelEl.textContent = `ROUND ${v.roundNumber} 종료`;
+      this.vsTargetNumberEl.textContent =
+        v.targetCupIndex !== null ? `#${v.targetCupIndex + 1}` : '--';
+      this.vsTargetLocEl.textContent =
+        v.lastRoundResult?.winner === 1 ? 'P1 득점' : 'P2 득점';
+      this.vsStopwatchEl.textContent = `${formatReactionSeconds(v.elapsedMs)}s`;
+      this.vsPrimaryBtn.textContent = '다음 라운드';
+      this.vsPrimaryBtn.disabled = false;
+      this.vsPrimaryBtn.className =
+        'btn-cyber-pink font-kr-display flex-1 h-7 px-2 rounded-lg text-xs whitespace-nowrap cursor-pointer';
+    } else {
+      this.vsRoundLabelEl.textContent = 'MATCH OVER';
+      this.vsTargetNumberEl.textContent = v.matchWinner === 1 ? 'P1 WIN' : 'P2 WIN';
+      this.vsTargetLocEl.textContent = `${v.p1Score}:${v.p2Score}`;
+      this.vsStopwatchEl.textContent = `${formatReactionSeconds(v.elapsedMs)}s`;
+      this.vsPrimaryBtn.textContent = '재대결';
+      this.vsPrimaryBtn.disabled = false;
+      this.vsPrimaryBtn.className =
+        'btn-cyber-pink font-kr-display flex-1 h-7 px-2 rounded-lg text-xs whitespace-nowrap cursor-pointer';
+    }
+
+    const matrixSig = `${v.phase}|${v.targetCupIndex}|${v.lastRoundResult?.winner ?? 0}|${v.roundMisses.join(',')}`;
+    if (matrixSig !== this.prevVsMatrixSig) {
+      this.prevVsMatrixSig = matrixSig;
+      this.renderVersusMatrix(state);
+    }
+
+    const overlaySig = `${v.phase}|${p1Label}|${p2Label}|${v.p1Score}|${v.p2Score}|${Math.round(v.elapsedMs / 10)}|${v.lastRoundResult?.winner ?? 0}|${v.matchWinner ?? 0}`;
+    if (overlaySig !== this.prevVsOverlaySig) {
+      this.prevVsOverlaySig = overlaySig;
+      this.renderVersusOverlay(state, p1Label, p2Label);
+    }
+
+    const summarySig = `${v.p1Score}|${v.p2Score}|${v.targetScore}|${p1Label}|${p2Label}|${v.roundLogs.length}`;
+    if (summarySig !== this.prevVsSummarySig) {
+      this.prevVsSummarySig = summarySig;
+      this.renderVersusSummary(state, p1Label, p2Label);
+    }
+
+    const historySig = JSON.stringify(v.matchHistory.map((m) => [m.id, m.p1Score, m.p2Score, m.createdAt]));
+    if (historySig !== this.prevVsHistorySig) {
+      this.prevVsHistorySig = historySig;
+      this.renderVersusHistory(v.matchHistory);
+    }
+  }
+
+  private renderVersusMatrix(state: ArenaState): void {
+    const v = state.versus;
+    const missSet = new Set(v.roundMisses);
+    const disabled = v.phase !== 'active';
+
+    this.vsMatrixEl.innerHTML = Array.from({ length: TOTAL_CUPS }, (_, idx) => {
+      const num = idx + 1;
+      const isTarget = v.targetCupIndex === idx;
+      const isMiss = missSet.has(idx);
+      let cls =
+        'bg-[#080a1c] border-indigo-500/25 text-slate-400 hover:border-sky-400/70 hover:text-sky-200';
+      if (isTarget) {
+        if (v.phase === 'roundEnd' || v.phase === 'matchEnd') {
+          cls =
+            v.lastRoundResult?.winner === 1
+              ? 'bg-sky-500 border-sky-200 text-white shadow-[0_0_10px_rgba(56,189,248,0.6)]'
+              : 'bg-pink-500 border-pink-200 text-white shadow-[0_0_10px_rgba(244,114,182,0.6)]';
+        } else {
+          cls =
+            'bg-amber-400 border-amber-100 text-[#090b1d] font-bold shadow-[0_0_12px_rgba(251,191,36,0.75)]';
+        }
+      } else if (isMiss) {
+        cls = 'bg-rose-950/90 border-rose-500/70 text-rose-300';
+      }
+
+      return `
+        <button
+          type="button"
+          data-vs-cup-idx="${idx}"
+          ${disabled ? 'disabled' : ''}
+          title="컵 #${num} (${getCupShelfLocation(idx)})"
+          class="h-[18px] rounded text-[10px] leading-none font-mono-tabular font-semibold border transition-all flex items-center justify-center ${cls} disabled:opacity-75 disabled:cursor-default cursor-pointer"
+        >
+          ${num}
+        </button>
+      `;
+    }).join('');
+  }
+
+  private renderVersusOverlay(state: ArenaState, p1Label: string, p2Label: string): void {
+    const v = state.versus;
+    if (v.phase === 'awaitingWinner') {
+      this.vsOverlayBannerEl.className =
+        'absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 cyber-card-featured rounded-xl px-3 py-2 flex items-center gap-2 border border-amber-400/75 shadow-[0_0_24px_rgba(251,191,36,0.35)] whitespace-nowrap';
+      this.vsOverlayBannerEl.innerHTML = `
+        <span class="font-kr-display text-xs text-amber-200">목표 명중! ${formatReactionSeconds(v.elapsedMs)}s</span>
+        <button type="button" data-vs-ov-p1 class="h-7 px-2.5 rounded-lg bg-sky-500 hover:bg-sky-400 text-white font-kr-display text-xs cursor-pointer">${escapeHtml(p1Label)} +1</button>
+        <button type="button" data-vs-ov-p2 class="h-7 px-2.5 rounded-lg bg-pink-500 hover:bg-pink-400 text-white font-kr-display text-xs cursor-pointer">${escapeHtml(p2Label)} +1</button>
+      `;
+      return;
+    }
+
+    if (v.phase === 'roundEnd' && v.lastRoundResult) {
+      const winnerName = v.lastRoundResult.winner === 1 ? p1Label : p2Label;
+      const winColor = v.lastRoundResult.winner === 1 ? 'text-sky-300 border-sky-400/60' : 'text-pink-300 border-pink-400/60';
+      this.vsOverlayBannerEl.className =
+        `absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 cyber-card rounded-xl px-3 py-2 flex items-center gap-2.5 border ${winColor} shadow-xl whitespace-nowrap`;
+      this.vsOverlayBannerEl.innerHTML = `
+        <span class="font-kr-display text-xs ${v.lastRoundResult.winner === 1 ? 'text-sky-300' : 'text-pink-300'}">${escapeHtml(winnerName)} +1점</span>
+        <span class="font-mono-tabular text-[11px] text-slate-300">${formatReactionSeconds(v.lastRoundResult.reactionMs)}s</span>
+        <button type="button" data-vs-ov-next class="btn-cyber-primary h-7 px-3 rounded-lg font-kr-display text-xs cursor-pointer">다음 라운드</button>
+      `;
+      return;
+    }
+
+    if (v.phase === 'matchEnd' && v.matchWinner) {
+      const winnerName = v.matchWinner === 1 ? p1Label : p2Label;
+      const borderCol = v.matchWinner === 1 ? 'border-sky-300/80' : 'border-pink-300/80';
+      const textCol = v.matchWinner === 1 ? 'text-sky-300' : 'text-pink-300';
+      this.vsOverlayBannerEl.className =
+        `absolute bottom-2.5 left-1/2 -translate-x-1/2 z-10 cyber-card-featured rounded-xl px-4 py-2.5 flex items-center gap-3 border ${borderCol} shadow-[0_0_28px_rgba(236,72,153,0.45)] whitespace-nowrap`;
+      this.vsOverlayBannerEl.innerHTML = `
+        <span class="font-kr-display text-sm ${textCol}">${escapeHtml(winnerName)} 최종 승리! (${v.p1Score} : ${v.p2Score})</span>
+        <button type="button" data-vs-ov-next class="btn-cyber-pink h-7 px-3 rounded-lg font-kr-display text-xs cursor-pointer">재대결</button>
+      `;
+      return;
+    }
+
+    this.vsOverlayBannerEl.className = 'hidden';
+    this.vsOverlayBannerEl.innerHTML = '';
+  }
+
+  private renderVersusSummary(state: ArenaState, p1Label: string, p2Label: string): void {
+    const v = state.versus;
+    const p1Pct = Math.min(100, Math.round((v.p1Score / Math.max(1, v.targetScore)) * 100));
+    const p2Pct = Math.min(100, Math.round((v.p2Score / Math.max(1, v.targetScore)) * 100));
+    const p1Wins = v.roundLogs.filter((l) => l.winner === 1);
+    const p2Wins = v.roundLogs.filter((l) => l.winner === 2);
+    const p1Avg =
+      p1Wins.length > 0
+        ? `${formatReactionSeconds(p1Wins.reduce((s, r) => s + r.reactionMs, 0) / p1Wins.length)}s`
+        : '--';
+    const p2Avg =
+      p2Wins.length > 0
+        ? `${formatReactionSeconds(p2Wins.reduce((s, r) => s + r.reactionMs, 0) / p2Wins.length)}s`
+        : '--';
+
+    this.vsSummaryCardEl.innerHTML = `
+      <div class="flex items-center justify-between gap-2 mb-2">
+        <span class="font-kr-display text-xs text-purple-200">실시간 매치 현황</span>
+        <span class="font-mono-tabular text-[11px] text-amber-300">${v.targetScore}점 선취</span>
+      </div>
+      <div class="space-y-2">
+        <div>
+          <div class="flex items-center justify-between text-[11px] mb-1">
+            <span class="font-kr-ui font-semibold text-sky-300 truncate">${escapeHtml(p1Label)}</span>
+            <span class="font-mono-tabular text-slate-300">${v.p1Score}점 · 평균 ${p1Avg}</span>
+          </div>
+          <div class="h-1.5 rounded-full bg-[#070919] overflow-hidden border border-sky-500/25">
+            <div class="h-full bg-gradient-to-r from-blue-600 to-sky-400 transition-all duration-300" style="width:${p1Pct}%"></div>
+          </div>
+        </div>
+        <div>
+          <div class="flex items-center justify-between text-[11px] mb-1">
+            <span class="font-kr-ui font-semibold text-pink-300 truncate">${escapeHtml(p2Label)}</span>
+            <span class="font-mono-tabular text-slate-300">${v.p2Score}점 · 평균 ${p2Avg}</span>
+          </div>
+          <div class="h-1.5 rounded-full bg-[#070919] overflow-hidden border border-pink-500/25">
+            <div class="h-full bg-gradient-to-r from-purple-500 to-pink-400 transition-all duration-300" style="width:${p2Pct}%"></div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  private renderVersusHistory(history: VersusMatchRecord[]): void {
+    this.vsHistoryCountEl.textContent = `${history.length}경기`;
+    if (history.length === 0) {
+      this.vsHistoryListEl.innerHTML = `
+        <div class="rounded-xl border border-dashed border-purple-500/30 bg-[#080a1c]/70 p-4 text-center">
+          <p class="font-kr-display text-sm text-slate-200">완료된 대전 기록이 없습니다</p>
+          <p class="mt-1 font-kr-ui text-xs text-slate-400 leading-relaxed">
+            목표 점수를 먼저 달성하면 승패와 평균 반응속도가 자동 저장됩니다.
+          </p>
+        </div>
+      `;
+      return;
+    }
+
+    this.vsHistoryListEl.innerHTML = history
+      .map((m) => {
+        const p1Win = m.winner === 1;
+        const winnerName = p1Win ? m.p1Name : m.p2Name;
+        const avgMs = p1Win ? m.p1AvgMs : m.p2AvgMs;
+        const avgLabel = avgMs !== null ? `${formatReactionSeconds(avgMs)}s` : '--';
+        return `
+          <div class="group rounded-xl border ${p1Win ? 'border-sky-500/35' : 'border-pink-500/35'} bg-[#0b0e24] px-3 py-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5 text-xs font-kr-ui font-semibold truncate">
+                  <span class="${p1Win ? 'text-sky-300' : 'text-slate-400'} truncate">${escapeHtml(m.p1Name)}</span>
+                  <span class="text-slate-500 font-display text-[10px]">VS</span>
+                  <span class="${!p1Win ? 'text-pink-300' : 'text-slate-400'} truncate">${escapeHtml(m.p2Name)}</span>
+                </div>
+                <div class="mt-0.5 font-kr-ui text-[10px] text-slate-400">
+                  승자 <span class="${p1Win ? 'text-sky-300' : 'text-pink-300'} font-semibold">${escapeHtml(winnerName)}</span> · 평균 ${avgLabel}
+                </div>
+              </div>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <span class="font-display text-base font-bold text-white">${m.p1Score}:${m.p2Score}</span>
+                <button
+                  type="button"
+                  data-vs-del-id="${escapeHtml(m.id)}"
+                  aria-label="대전 기록 삭제"
+                  class="w-6 h-6 rounded-md text-slate-500 hover:text-rose-300 hover:bg-rose-950/50 flex items-center justify-center transition-colors opacity-70 group-hover:opacity-100 cursor-pointer"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
   }
 
   private renderCupMatrix(cupStates: boolean[], locked: boolean): void {
