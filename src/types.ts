@@ -1,4 +1,5 @@
-export const TOTAL_CUPS = 30;
+export const TOTAL_CUPS = 15;
+export const CUPS_PER_SHELF = 5;
 export const DEFAULT_TIMER_DURATION_SEC = 30;
 export const MIN_TIMER_DURATION_SEC = 5;
 export const MAX_TIMER_DURATION_SEC = 300;

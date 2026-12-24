@@ -1,6 +1,8 @@
+import { BgmState, YouTubeBgmPlayer } from '../bgm';
 import { ArenaStore, countKnockedCups } from '../store';
 import {
   ArenaState,
+  CUPS_PER_SHELF,
   MAX_TIMER_DURATION_SEC,
   MIN_TIMER_DURATION_SEC,
   PendingGuardAction,
@@ -36,8 +38,8 @@ function formatReactionSeconds(ms: number): string {
 }
 
 function getCupShelfLocation(index: number): string {
-  const floor = Math.floor(index / 10) + 1;
-  const col = (index % 10) + 1;
+  const floor = Math.floor(index / CUPS_PER_SHELF) + 1;
+  const col = (index % CUPS_PER_SHELF) + 1;
   return `${floor}층 ${col}번`;
 }
 
@@ -133,6 +135,21 @@ export class ArenaHUD {
   private modalSecondaryBtn!: HTMLButtonElement;
   private modalCancelBtn!: HTMLButtonElement;
 
+  private bgm!: YouTubeBgmPlayer;
+  private bgmUnsub: (() => void) | null = null;
+  private bgmShowVideo = false;
+  private bgmMountWrapEl!: HTMLDivElement;
+  private bgmMountEl!: HTMLDivElement;
+  private bgmUrlInput!: HTMLInputElement;
+  private bgmLoadBtn!: HTMLButtonElement;
+  private bgmPlayBtn!: HTMLButtonElement;
+  private bgmLoopBtn!: HTMLButtonElement;
+  private bgmVideoToggleBtn!: HTMLButtonElement;
+  private bgmClearBtn!: HTMLButtonElement;
+  private bgmVolumeInput!: HTMLInputElement;
+  private bgmVolumeLabelEl!: HTMLSpanElement;
+  private bgmStatusEl!: HTMLParagraphElement;
+
   private pendingAction: PendingGuardAction | null = null;
   private confirmDeleteId: string | null = null;
   private confirmDeleteVersusId: string | null = null;
@@ -149,6 +166,8 @@ export class ArenaHUD {
     this.store = store;
     this.callbacks = callbacks;
     this.buildShell();
+    this.bgm = new YouTubeBgmPlayer(this.bgmMountEl);
+    this.bgmUnsub = this.bgm.subscribe((bgmState) => this.renderBgm(bgmState));
     this.bindEvents();
   }
 
@@ -330,7 +349,7 @@ export class ArenaHUD {
                 </svg>
                 <div class="absolute inset-0 flex flex-col items-center justify-center">
                   <span data-ring-count class="font-mono-tabular text-lg font-bold text-white leading-none">0</span>
-                  <span class="text-[10px] text-slate-400 font-mono-tabular">/ 30</span>
+                  <span class="text-[10px] text-slate-400 font-mono-tabular">/ ${TOTAL_CUPS}</span>
                 </div>
               </div>
 
@@ -351,6 +370,77 @@ export class ArenaHUD {
                 <div class="rounded bg-[#070919] border border-pink-500/35 py-1 text-pink-300">P · P2</div>
                 <div class="rounded bg-[#070919] border border-purple-500/35 py-1 text-purple-200">Space · 시작</div>
               </div>
+            </div>
+
+            <div class="pt-2 border-t border-purple-500/20 flex flex-col gap-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-kr-display text-xs text-purple-200 whitespace-nowrap">배경음악 · YouTube</span>
+                <div class="flex items-center gap-1">
+                  <button
+                    type="button"
+                    data-bgm-video-toggle
+                    class="px-1.5 py-0.5 rounded border border-purple-500/30 bg-[#070919] hover:border-sky-400/60 text-[10px] font-kr-ui text-slate-300 cursor-pointer transition-colors"
+                  >
+                    영상 보기
+                  </button>
+                  <button
+                    type="button"
+                    data-bgm-clear
+                    title="링크 지우기"
+                    class="w-5 h-5 rounded border border-purple-500/25 bg-[#070919] hover:border-rose-400/60 hover:text-rose-300 text-[11px] text-slate-400 flex items-center justify-center cursor-pointer transition-colors"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+
+              <div class="flex items-center gap-1">
+                <input
+                  type="text"
+                  data-bgm-url-input
+                  placeholder="유튜브 링크 붙여넣기..."
+                  aria-label="유튜브 배경음악 링크"
+                  class="font-kr-ui flex-1 min-w-0 h-7 px-2 rounded-md bg-[#070919] border border-purple-500/35 text-[11px] text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400 transition-all"
+                />
+                <button
+                  type="button"
+                  data-bgm-load
+                  class="btn-cyber-primary font-kr-display h-7 px-2.5 rounded-md text-[11px] whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  재생
+                </button>
+              </div>
+
+              <div class="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-bgm-play
+                  class="btn-cyber-ghost font-kr-ui h-6 px-2 rounded text-[10px] font-semibold whitespace-nowrap shrink-0 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  재생
+                </button>
+                <button
+                  type="button"
+                  data-bgm-loop
+                  class="h-6 px-2 rounded border text-[10px] font-kr-ui font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  반복
+                </button>
+                <input
+                  type="range"
+                  data-bgm-volume
+                  min="0"
+                  max="100"
+                  value="65"
+                  aria-label="배경음악 볼륨"
+                  class="flex-1 min-w-0 accent-pink-500 h-1 cursor-pointer"
+                />
+                <span data-bgm-volume-label class="font-mono-tabular text-[10px] text-slate-400 w-7 text-right shrink-0">65%</span>
+              </div>
+
+              <p data-bgm-status class="font-kr-ui text-[10px] text-slate-400 truncate leading-tight">
+                링크를 넣고 재생하면 오디오만 흘러나옵니다.
+              </p>
             </div>
 
             <div class="pt-2 border-t border-purple-500/20 flex flex-col gap-2">
@@ -462,7 +552,7 @@ export class ArenaHUD {
                     data-cup-count
                     class="font-display text-3xl lg:text-4xl font-bold cyber-gradient-text"
                   >0</span>
-                  <span class="font-mono-tabular text-sm text-slate-400">/ 30</span>
+                  <span class="font-mono-tabular text-sm text-slate-400">/ ${TOTAL_CUPS}</span>
                 </div>
 
                 <div class="flex items-center gap-1.5 shrink-0">
@@ -485,11 +575,11 @@ export class ArenaHUD {
                 </div>
               </div>
 
-              <!-- 30-Cup Neon Status Matrix (10 x 3 matching 3-tier shelf) -->
+              <!-- ${TOTAL_CUPS}-Cup Neon Status Matrix (5 x 3 matching 3-tier shelf) -->
               <div
                 data-cup-matrix
-                class="grid grid-cols-[repeat(10,minmax(0,1fr))] gap-1"
-                aria-label="30개 종이컵 개별 상태 매트릭스"
+                class="grid grid-cols-[repeat(5,minmax(0,1fr))] gap-1"
+                aria-label="${TOTAL_CUPS}개 종이컵 개별 상태 매트릭스"
               ></div>
             </div>
           </section>
@@ -572,12 +662,12 @@ export class ArenaHUD {
               </div>
             </div>
 
-            <!-- Compact 10x3 Target Accuracy Matrix -->
+            <!-- Compact 5x3 Target Accuracy Matrix -->
             <div data-vs-matrix-wrap class="cyber-card rounded-xl px-2.5 py-2">
               <div
                 data-vs-matrix
-                class="grid grid-cols-[repeat(10,minmax(0,1fr))] gap-1"
-                aria-label="1대1 대결 30개 종이컵 정확도 매트릭스"
+                class="grid grid-cols-[repeat(5,minmax(0,1fr))] gap-1"
+                aria-label="1대1 대결 ${TOTAL_CUPS}개 종이컵 정확도 매트릭스"
               ></div>
             </div>
           </section>
@@ -592,7 +682,7 @@ export class ArenaHUD {
             <!-- Top Operator Sync Notice & Finished Lock Banner -->
             <div class="pointer-events-none absolute top-2.5 left-2.5 right-2.5 flex flex-wrap items-start justify-between gap-2 z-10">
               <div data-stage-notice class="font-kr-ui px-2.5 py-1 rounded-lg bg-[#080a1d]/90 border border-purple-500/30 text-[11px] text-slate-300">
-                실제 컵은 자동 감지되지 않으며 운영자 입력과 3D 컵(30개)이 동기화됩니다.
+                실제 컵은 자동 감지되지 않으며 운영자 입력과 3D 컵(${TOTAL_CUPS}개)이 동기화됩니다.
               </div>
               <div
                 data-finished-banner
@@ -698,6 +788,14 @@ export class ArenaHUD {
           </div>
         </div>
       </div>
+
+      <!-- YouTube BGM Hidden/Mini IFrame Container (keeps player alive across modes) -->
+      <div
+        data-bgm-mount-wrap
+        class="fixed bottom-1 right-1 w-[200px] h-[112px] opacity-[0.002] pointer-events-none z-0 overflow-hidden"
+      >
+        <div data-bgm-mount class="w-full h-full"></div>
+      </div>
     `;
 
     this.stageMountEl = this.root.querySelector('[data-stage-mount]')!;
@@ -781,6 +879,18 @@ export class ArenaHUD {
     this.modalPrimaryBtn = this.root.querySelector('[data-modal-primary]')!;
     this.modalSecondaryBtn = this.root.querySelector('[data-modal-secondary]')!;
     this.modalCancelBtn = this.root.querySelector('[data-modal-cancel]')!;
+
+    this.bgmMountWrapEl = this.root.querySelector('[data-bgm-mount-wrap]')!;
+    this.bgmMountEl = this.root.querySelector('[data-bgm-mount]')!;
+    this.bgmUrlInput = this.root.querySelector('[data-bgm-url-input]')!;
+    this.bgmLoadBtn = this.root.querySelector('[data-bgm-load]')!;
+    this.bgmPlayBtn = this.root.querySelector('[data-bgm-play]')!;
+    this.bgmLoopBtn = this.root.querySelector('[data-bgm-loop]')!;
+    this.bgmVideoToggleBtn = this.root.querySelector('[data-bgm-video-toggle]')!;
+    this.bgmClearBtn = this.root.querySelector('[data-bgm-clear]')!;
+    this.bgmVolumeInput = this.root.querySelector('[data-bgm-volume]')!;
+    this.bgmVolumeLabelEl = this.root.querySelector('[data-bgm-volume-label]')!;
+    this.bgmStatusEl = this.root.querySelector('[data-bgm-status]')!;
   }
 
   private bindEvents(): void {
@@ -790,6 +900,40 @@ export class ArenaHUD {
 
     this.modeVersusBtn.addEventListener('click', () => {
       this.store.setMode('versus');
+    });
+
+    this.bgmLoadBtn.addEventListener('click', () => {
+      void this.bgm.load(this.bgmUrlInput.value, true);
+    });
+
+    this.bgmUrlInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void this.bgm.load(this.bgmUrlInput.value, true);
+      }
+    });
+
+    this.bgmPlayBtn.addEventListener('click', () => {
+      this.bgm.togglePlay();
+    });
+
+    this.bgmLoopBtn.addEventListener('click', () => {
+      this.bgm.setLoop(!this.bgm.getState().loop);
+    });
+
+    this.bgmVolumeInput.addEventListener('input', () => {
+      this.bgm.setVolume(Number(this.bgmVolumeInput.value));
+    });
+
+    this.bgmClearBtn.addEventListener('click', () => {
+      this.bgmShowVideo = false;
+      this.updateBgmVideoVisibility();
+      this.bgm.clear();
+    });
+
+    this.bgmVideoToggleBtn.addEventListener('click', () => {
+      this.bgmShowVideo = !this.bgmShowVideo;
+      this.updateBgmVideoVisibility();
     });
 
     this.soundSwitchBtn.addEventListener('click', () => {
@@ -1228,7 +1372,7 @@ export class ArenaHUD {
     this.resetEventBtn.textContent = isVersus ? '대전 전적 초기화' : '새 행사 초기화';
     this.stageNoticeEl.textContent = isVersus
       ? '황금빛 목표 컵을 먼저 정확히 맞춘 선수에게 득점 버튼을 누르거나 3D 컵을 클릭하세요.'
-      : '실제 컵은 자동 감지되지 않으며 운영자 입력과 3D 컵(30개)이 동기화됩니다.';
+      : `실제 컵은 자동 감지되지 않으며 운영자 입력과 3D 컵(${TOTAL_CUPS}개)이 동기화됩니다.`;
 
     if (isVersus) {
       this.finishedBannerEl.classList.add('hidden');
@@ -1845,7 +1989,55 @@ export class ArenaHUD {
     }
   }
 
+  private updateBgmVideoVisibility(): void {
+    this.bgmVideoToggleBtn.textContent = this.bgmShowVideo ? '영상 숨김' : '영상 보기';
+    this.bgmMountWrapEl.className = this.bgmShowVideo
+      ? 'fixed bottom-3 right-3 w-[240px] h-[135px] z-40 rounded-xl overflow-hidden border border-purple-400/70 bg-[#070919] shadow-[0_12px_36px_rgba(0,0,0,0.75)]'
+      : 'fixed bottom-1 right-1 w-[200px] h-[112px] opacity-[0.002] pointer-events-none z-0 overflow-hidden';
+  }
+
+  private renderBgm(bgmState: BgmState): void {
+    if (document.activeElement !== this.bgmUrlInput && this.bgmUrlInput.value !== bgmState.url) {
+      this.bgmUrlInput.value = bgmState.url;
+    }
+
+    this.bgmVolumeInput.value = String(bgmState.volume);
+    this.bgmVolumeLabelEl.textContent = `${bgmState.volume}%`;
+
+    const hasTrack = Boolean(bgmState.videoId);
+    this.bgmPlayBtn.disabled = !hasTrack && !bgmState.url.trim();
+    this.bgmPlayBtn.textContent = bgmState.status === 'playing' ? '일시정지' : '재생';
+
+    this.bgmLoopBtn.className = bgmState.loop
+      ? 'h-6 px-2 rounded border border-pink-400/70 bg-pink-500/20 text-pink-200 text-[10px] font-kr-ui font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors'
+      : 'h-6 px-2 rounded border border-purple-500/25 bg-[#070919] text-slate-400 text-[10px] font-kr-ui font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors';
+
+    this.bgmLoadBtn.textContent = bgmState.status === 'loading' ? '로딩...' : '불러오기';
+
+    if (bgmState.status === 'error' && bgmState.errorMessage) {
+      this.bgmStatusEl.textContent = bgmState.errorMessage;
+      this.bgmStatusEl.className = 'font-kr-ui text-[10px] text-rose-400 leading-tight';
+    } else if (bgmState.status === 'loading') {
+      this.bgmStatusEl.textContent = '유튜브 음원 불러오는 중...';
+      this.bgmStatusEl.className = 'font-kr-ui text-[10px] text-sky-300 truncate leading-tight';
+    } else if (bgmState.status === 'playing') {
+      this.bgmStatusEl.textContent = `재생 중 · ${bgmState.title || 'YouTube 오디오'}`;
+      this.bgmStatusEl.className = 'font-kr-ui text-[10px] text-sky-300 truncate leading-tight';
+    } else if (bgmState.status === 'paused' && hasTrack) {
+      this.bgmStatusEl.textContent = `일시정지 · ${bgmState.title || 'YouTube 오디오'}`;
+      this.bgmStatusEl.className = 'font-kr-ui text-[10px] text-purple-200 truncate leading-tight';
+    } else if (bgmState.status === 'ready' && hasTrack) {
+      this.bgmStatusEl.textContent = `준비됨 · ${bgmState.title || '재생 버튼을 누르세요'}`;
+      this.bgmStatusEl.className = 'font-kr-ui text-[10px] text-purple-200 truncate leading-tight';
+    } else {
+      this.bgmStatusEl.textContent = '링크를 넣고 재생하면 오디오만 흘러나옵니다.';
+      this.bgmStatusEl.className = 'font-kr-ui text-[10px] text-slate-400 truncate leading-tight';
+    }
+  }
+
   dispose(): void {
     window.removeEventListener('keydown', this.handleGlobalKeyDown);
+    this.bgmUnsub?.();
+    this.bgm.dispose();
   }
 }

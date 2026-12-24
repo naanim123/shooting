@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { AppMode, TOTAL_CUPS, VersusPhase, VersusPlayer } from '../types';
+import { AppMode, CUPS_PER_SHELF, TOTAL_CUPS, VersusPhase, VersusPlayer } from '../types';
 
 interface CupVisual {
   index: number;
@@ -40,9 +40,8 @@ const CUP_HEIGHT = 0.4;
 const CUP_BOTTOM_RADIUS = 0.11;
 const CUP_TOP_RADIUS = 0.154;
 
-const CUPS_PER_SHELF = 10;
-const SHELF_SPACING_X = 0.37;
-const SHELF_WIDTH = 3.92;
+const SHELF_SPACING_X = 0.44;
+const SHELF_WIDTH = 2.48;
 const SHELF_DEPTH = 0.56;
 const SHELF_THICKNESS = 0.05;
 
@@ -225,7 +224,7 @@ export class CyberArenaScene {
   private lastTime = performance.now();
   private disposed = false;
   private resizeObserver: ResizeObserver;
-  private camTargetPos = new THREE.Vector3(0, 1.32, 3.6);
+  private camTargetPos = new THREE.Vector3(0, 1.24, 3.05);
   private camTargetLook = new THREE.Vector3(0, 0.94, 0);
   private camCurrentLook = new THREE.Vector3(0, 0.94, 0);
   private cameraShake = 0;
@@ -873,12 +872,12 @@ export class CyberArenaScene {
     const halfV = Math.tan(vFovRad * 0.5);
     const halfH = halfV * Math.max(0.6, aspect);
 
-    // Frame the 3.92m x 1.75m 3-tier shelf close up so every paper cup is sharp and clickable
-    const distByWidth = 2.08 / halfH;
-    const distByHeight = 0.98 / halfV;
-    const dist = Math.max(3.35, distByWidth, distByHeight);
+    // Frame the 2.48m x 1.75m 3-tier shelf (5 cups per tier, 15 total) close up
+    const distByWidth = 1.42 / halfH;
+    const distByHeight = 1.02 / halfV;
+    const dist = Math.max(2.9, distByWidth, distByHeight);
 
-    this.camTargetPos.set(0, 1.32, dist);
+    this.camTargetPos.set(0, 1.24, dist);
     this.camTargetLook.set(0, 0.94, 0);
 
     if (immediate) {
