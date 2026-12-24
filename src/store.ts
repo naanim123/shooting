@@ -54,13 +54,32 @@ export function sortRecords(records: PlayerRecord[]): PlayerRecord[] {
   });
 }
 
-function normalizeCupStates(input: unknown): boolean[] {
+function normalizeCupStates(input: unknown, fallbackCount = 0): boolean[] {
   const result = createEmptyCupStates();
+  let originalCount = 0;
+
   if (Array.isArray(input)) {
+    for (let i = 0; i < input.length; i++) {
+      if (input[i]) originalCount++;
+    }
     for (let i = 0; i < TOTAL_CUPS; i++) {
       result[i] = Boolean(input[i]);
     }
+  } else if (Number.isFinite(fallbackCount) && fallbackCount > 0) {
+    originalCount = Math.round(fallbackCount);
   }
+
+  // If old 30-cup records had knocked cups in slots #16..#30, carry their count
+  // into remaining slots inside #1..#15 so existing participant scores are never lost.
+  const targetCount = Math.min(TOTAL_CUPS, Math.max(0, originalCount));
+  let currentCount = countKnockedCups(result);
+  for (let i = 0; i < TOTAL_CUPS && currentCount < targetCount; i++) {
+    if (!result[i]) {
+      result[i] = true;
+      currentCount++;
+    }
+  }
+
   return result;
 }
 
@@ -205,7 +224,10 @@ export class ArenaStore {
                 Boolean(r && typeof r.id === 'string' && typeof r.name === 'string'),
             )
             .map((r, idx) => {
-              const cupStates = normalizeCupStates(r.cupStates);
+              const cupStates = normalizeCupStates(
+                r.cupStates,
+                typeof r.cupsKnocked === 'number' ? r.cupsKnocked : 0,
+              );
               return {
                 id: r.id,
                 name: r.name,
